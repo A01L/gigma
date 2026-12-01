@@ -136,6 +136,31 @@ export interface PluginInfo extends PluginManifest {
   devPath?: string
 }
 
+/** a plugin offered by the catalogue (plugins/catalog.json in the Gigma repository) */
+export interface CatalogEntry {
+  id: string
+  name: string
+  version: string
+  description: string
+  author: string
+  homepage?: string
+  /** a small picture as a data: URL (kept inside the catalogue itself) */
+  icon?: string
+  /** https address of the .gplug package */
+  download: string
+  /** SHA-256 of the package, hex: a download that does not match is not installed */
+  sha256: string
+  size?: number
+  permissions: string[]
+}
+export interface CatalogState {
+  items: CatalogEntry[]
+  /** when the catalogue was last read from the network; null = never */
+  fetchedAt: number | null
+  /** why the last attempt to read it failed (the older list stays) */
+  error?: string
+}
+
 export interface PageCapture {
   /** PNG / JPEG bytes of the whole page */
   bytes: Uint8Array
@@ -164,6 +189,10 @@ export interface GigmaApi {
     saveTemplate(): Promise<boolean>
     /** full text of the documentation, for the in-app viewer */
     docs(): Promise<string>
+    /** the plugin catalogue as last read; refresh = read it from the network now (nothing is fetched otherwise) */
+    catalog(refresh: boolean): Promise<CatalogState>
+    /** download a plugin of the catalogue, check its checksum, install it (also updates an installed one) */
+    installFromCatalog(id: string): Promise<PluginInfo>
     // ---- used by the plugin host of a project tab ----
     command(pluginId: string, name: string, args: unknown): Promise<unknown>
     fetch(pluginId: string, url: string, as: 'text' | 'json' | 'dataURL'): Promise<unknown>

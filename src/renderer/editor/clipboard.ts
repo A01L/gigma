@@ -8,7 +8,9 @@
 import { backend } from '../backend'
 import { editor as ed } from './editor'
 import { extractGigmaData, nodesToSvg, registerEmbeddedImages, svgToNodes } from './svg'
-import { decodeFigmaClipboard } from './figma-clipboard'
+import { decodeFigma, type FigmaPaste } from './figma-clipboard'
+import { remapRefs } from '@shared/refs'
+import { t } from '../ui/i18n'
 import { replaceImageFill } from './figma-images'
 import { imageSize, renderToCanvas } from './render'
 import { rectsIntersect, unionRects } from './util'
@@ -42,7 +44,7 @@ function pasteTarget(): string | null {
  * (in Figma they are counted from the parent of the copied layer): they go to the middle of the view,
  * or into the selected frame at the same place inside it when they fit there.
  */
-function placeNodes(nodes: GNode[], foreign = false): string[] {
+function placeNodes(nodes: GNode[], foreign = false, idsOut?: Map<string, string>): string[] {
   const roots = nodes.filter((n) => !n.parentId || !nodes.some((m) => m.id === n.parentId))
   const b = unionRects(roots.map((n) => ({ x: n.x, y: n.y, w: n.width, h: n.height })))!
   const view = ed.visibleWorldRect()
@@ -64,7 +66,81 @@ function placeNodes(nodes: GNode[], foreign = false): string[] {
       }
     } else if (!rectsIntersect(b, tw) || !rectsIntersect(b, view)) at = middle.x >= tw.x && middle.y >= tw.y && middle.x <= tw.x + tw.w && middle.y <= tw.y + tw.h ? middle : { x: tw.x + tw.w / 2, y: tw.y + tw.h / 2 }
   } else if (foreign || !rectsIntersect(b, view)) at = middle
-  return ed.pasteNodes(nodes, target, at)
+  return ed.pasteNodes(nodes, target, at, idsOut)
+}
+
+/** the page that keeps main components brought in by instances pasted from Figma */
+export const FIGMA_LIBRARY_PAGE = 'Figma components'
+
+/**
+ * Paste what a Figma clipboard holds, in one step of history: the layers, the shared styles they use (they become
+ * styles of this document) and the components behind the instances. A component that was not copied itself goes to
+ * the page "Figma components"; one that is already in the document (pasted earlier) is used again, not doubled.
+ */
+function placeFigma(p: FigmaPaste): string[] {
+  // components of this document that came from Figma, by their key there
+  const have = new Map<string, string>()
+  for (const n of ed.nodes.values()) if (n.figmaKey && !have.has(n.figmaKey)) have.set(n.figmaKey, n.id)
+  // library layers that are here already: what points at them points at the ones in the document
+  const alias = new Map<string, string>()
+  const libById = new Map(p.library.map((n) => [n.id, n]))
+  const rootOf = (n: GNode): GNode => {
+    let r = n
+    while (r.parentId && libById.has(r.parentId)) r = libById.get(r.parentId)!
+    return r
+  }
+  const fresh: GNode[] = []
+  for (const n of p.library) {
+    const root = rootOf(n)
+    const here = root.figmaKey ? have.get(root.figmaKey) : undefined
+    if (!here || !ed.nodes.get(here) || !(ed.nodes.get(here)!.isComponent || ed.nodes.get(here)!.isComponentSet)) fresh.push(n)
+    else {
+      const twin = n.figmaKey ? have.get(n.figmaKey) : undefined
+      if (twin) alias.set(n.id, twin)
+    }
+  }
+  const real = (id: string) => alias.get(id)
+  const nodes = p.nodes.map((n) => remapRefs(structuredClone(n), real))
+  const lib = fresh.map((n) => remapRefs(structuredClone(n), real))
+  let ids: string[] = []
+  ed.begin()
+  try {
+    const colors = ed.meta.colorStyles ?? []
+    const texts = ed.meta.textStyles ?? []
+    const newColors = p.colorStyles.filter((s) => !colors.some((x) => x.id === s.id))
+    const newTexts = p.textStyles.filter((s) => !texts.some((x) => x.id === s.id))
+    if (newColors.length) ed.setColorStyles([...colors, ...newColors])
+    if (newTexts.length) ed.setTextStyles([...texts, ...newTexts])
+    if (lib.length) ed.insertOnPage(FIGMA_LIBRARY_PAGE, lib)
+    const newIds = new Map<string, string>()
+    ids = placeNodes(nodes, true, newIds)
+    // instances get their layers now, so the overrides Figma kept on them have something to land on
+    ed.syncNow()
+    const now = (id: string) => newIds.get(id) ?? alias.get(id) ?? id
+    for (const o of p.overrides) {
+      const inst = ed.nodes.get(now(o.instance))
+      if (!inst?.componentId) continue
+      // walk the path: a layer of the main component, then (through a nested instance) the layer that mirrors the next one
+      let layer: string | undefined = now(o.path[0])
+      for (let i = 1; layer && i < o.path.length; i++) {
+        const want = now(o.path[i])
+        layer = ed.descendants(layer).find((d) => ed.nodes.get(d)!.sourceId === want)
+      }
+      const target = layer ? ed.descendants(inst.id).find((d) => ed.nodes.get(d)!.sourceId === layer) : undefined
+      const t = target ? ed.nodes.get(target) : undefined
+      if (!t) continue
+      const patch = { ...o.patch }
+      if (t.type !== 'TEXT') delete patch.characters
+      const keys = Object.keys(patch)
+      if (keys.length) ed.updateNode(t.id, { ...patch, overrides: [...new Set([...(t.overrides ?? []), ...keys])] })
+    }
+  } finally {
+    ed.commit()
+  }
+  const comps = lib.filter((n) => n.isComponent).length + nodes.filter((n) => n.isComponent).length
+  const styles = p.colorStyles.length + p.textStyles.length
+  if (comps || styles) ed.showToast(t('Pasted from Figma') + ': ' + [comps ? t('components: {n}', { n: String(comps) }) : '', styles ? t('styles: {n}', { n: String(styles) }) : ''].filter(Boolean).join(', '))
+  return ids
 }
 
 export async function insertImageBytes(bytes: Uint8Array, mime: string, name = 'Image', at?: { x: number; y: number }): Promise<string> {
@@ -104,9 +180,9 @@ export async function handlePaste(e: ClipboardEvent): Promise<void> {
   e.preventDefault()
   try {
     if (html && html.includes('(figma)')) {
-      const nodes = await decodeFigmaClipboard(html)
-      if (nodes?.length) {
-        const ids = placeNodes(nodes, true)
+      const pasted = await decodeFigma(html)
+      if (pasted?.nodes.length) {
+        const ids = placeFigma(pasted)
         // Figma's clipboard has no image bytes: let the UI offer to fetch them
         window.dispatchEvent(new CustomEvent('gigma-figma-pasted', { detail: ids }))
         return

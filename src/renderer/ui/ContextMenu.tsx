@@ -148,6 +148,11 @@ export function ContextMenu({ x, y, onClose }: { x: number; y: number; onClose: 
         ...(container ? [{ label: 'Ungroup', key: 'Ctrl+Shift+G', run: A.ungroup } as Item] : []),
         { label: 'Flatten', key: 'Alt+Shift+F', run: A.flatten },
         { label: 'Outline stroke', key: 'Ctrl+Alt+O', run: A.outlineStroke, disabled: !nodes.some((n) => n.type === 'TEXT' || n.strokes.some((s) => s.visible !== false && s.weight > 0)) },
+        ...(nodes.some((n) => n.textPath)
+          ? [{ label: 'Release text from path', run: A.releaseTextPath } as Item]
+          : nodes.length <= 2 && nodes.some((n) => n.type === 'VECTOR' || n.type === 'ELLIPSE' || n.type === 'RECTANGLE')
+            ? [{ label: 'Text on path', run: A.textOnPath } as Item]
+            : []),
         { label: nodes.every((n) => n.isMask) ? 'Remove mask' : 'Use as mask', key: 'Ctrl+Alt+M', run: A.toggleMask },
         // pictures: background removal (the model is part of the app, nothing is sent anywhere)
         ...(pictures.some((p) => !p.maskHash) ? [{ label: 'Remove background', run: () => void A.removeBackground() } as Item] : []),

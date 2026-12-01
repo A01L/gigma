@@ -9,6 +9,7 @@ import { unionRects } from '../editor/util'
 import { fetchFigmaImages, missingFigmaImages } from '../editor/figma-images'
 import { t } from './i18n'
 import { handleLayerShortcut } from './layerActions'
+import { screenOf, startScreen } from '../editor/proto'
 
 /** Download originals of images pasted from Figma; explains what to do when no token is set. */
 export async function restoreFigmaImages(): Promise<void> {
@@ -200,6 +201,14 @@ export function runAction(action: string): void {
       const sel = ed.selection[0] ? ed.nodes.get(ed.selection[0]) : null
       return ed.setSelection([...ed.children(sel?.parentId ?? null)])
     }
+    case 'present': {
+      // from the screen of the selected layer, else from the starting point of the page
+      const first = screenOf(ed, ed.selection[0]) ?? startScreen(ed)
+      if (!first) return ed.showToast(t('Add a frame to present'))
+      ed.closeOpenEdits()
+      ed.presenting = first
+      return ed.emit('ui')
+    }
     case 'toggle-left':
       ed.leftOpen = !ed.leftOpen
       return ed.emit('ui')
@@ -254,6 +263,8 @@ export function handleKey(e: KeyboardEvent): void {
     setTimeout(() => window.dispatchEvent(new CustomEvent('gigma-find-layer')), 0)
     return
   }
+  // Figma: Ctrl+Alt+Enter presents
+  if (mod && e.altKey && (e.code === 'Enter' || e.code === 'NumpadEnter')) return act('present')
   if (mod && k === 'd') return act('duplicate')
   if (mod && k === 'a') return act('select-all')
   if (mod && k === '\\') return act(e.altKey ? 'toggle-right' : 'toggle-left')

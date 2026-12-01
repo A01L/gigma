@@ -8,6 +8,7 @@ import { alignNodes } from '../editor/commands'
 import { isAutoLayout } from '../editor/autolayout'
 import { t } from './i18n'
 import { outlineText } from '../editor/text-outline'
+import { pathForText, putTextOnPath, releaseTextPath } from '../editor/text-path'
 import { imagePaintOf, removeBackground, restoreBackground } from '../editor/matting'
 import { backend } from '../backend'
 
@@ -288,6 +289,29 @@ export const layerActions = {
     if (!made.length) ed.showToast(t('No stroke to outline'))
   },
   /** Ctrl+Alt+K: make a main component from the selection */
+  /** a text and a shape are selected: the text follows the outline of the shape. A shape alone gets a new text */
+  textOnPath() {
+    const nodes = sel()
+    const text = nodes.find((n) => n.type === 'TEXT')
+    const shape = nodes.find((n) => n !== text && !n.sourceId && pathForText(n))
+    const id = shape ? putTextOnPath(ed, shape.id, text?.id) : null
+    if (!id) return ed.showToast(t('Select a shape or a line (and a text to put on it)'))
+    ed.emit('selection')
+  },
+  /** texts on a path become plain texts again, each with its path next to it */
+  releaseTextPath() {
+    const texts = sel().filter((n) => n.textPath)
+    if (!texts.length) return
+    const out: string[] = []
+    ed.act(() => {
+      for (const n of texts) {
+        const v = releaseTextPath(ed, n.id)
+        if (v) out.push(n.id, v)
+      }
+      ed.selection = out
+    })
+    ed.emit('selection')
+  },
   createComponent() {
     const n = sel()
     if (!n.length) return

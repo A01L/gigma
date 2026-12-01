@@ -77,6 +77,8 @@ function memoryBackend(): GigmaApi {
       saveDocs: async () => false,
       saveTemplate: async () => false,
       docs: async () => '',
+      catalog: async () => ({ items: [], fetchedAt: null }),
+      installFromCatalog: async () => Promise.reject(new Error('plugins need the desktop app')),
       command: async () => Promise.reject(new Error('plugins need the desktop app')),
       fetch: async () => Promise.reject(new Error('plugins need the desktop app')),
       capture: async () => Promise.reject(new Error('plugins need the desktop app')),

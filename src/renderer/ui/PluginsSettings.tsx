@@ -2,6 +2,7 @@
 import plugIcon from '../assets/plug-icon.svg'
 import './guide.css'
 import { useEffect, useState } from 'react'
+import type { CatalogState } from '@shared/api'
 import { backend, isDesktop } from '../backend'
 import { useT } from './i18n'
 import { refreshPlugins, usePlugins } from './plugins'
@@ -70,6 +71,98 @@ function Markdown({ text }: { text: string }) {
     }
   }
   return <div className="md">{out}</div>
+}
+
+/** "1.10.0" is newer than "1.9.2": compare the numbers, part by part */
+function newer(a: string, b: string): boolean {
+  const pa = a.split(/[.\-+]/).map((x) => parseInt(x) || 0)
+  const pb = b.split(/[.\-+]/).map((x) => parseInt(x) || 0)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) > (pb[i] ?? 0)
+  return false
+}
+
+/**
+ * The catalogue: plugins listed in the Gigma repository. Nothing is fetched until "Load catalogue" is pressed; the list
+ * that was read last is kept and shown offline.
+ */
+function Catalog() {
+  const t = useT()
+  const plugins = usePlugins()
+  const [state, setState] = useState<CatalogState | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [q, setQ] = useState('')
+  const [error, onError] = useState('')
+  useEffect(() => {
+    void backend.plugins.catalog(false).then(setState)
+  }, [])
+  const load = async () => {
+    setBusy('*')
+    onError('')
+    try {
+      setState(await backend.plugins.catalog(true))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const install = async (id: string) => {
+    setBusy(id)
+    onError('')
+    try {
+      await backend.plugins.installFromCatalog(id)
+      await refreshPlugins()
+    } catch (e) {
+      onError(String((e as Error).message ?? e).replace(/^.*?Error: /, ''))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const needle = q.trim().toLowerCase()
+  const items = (state?.items ?? []).filter((e) => !needle || (e.name + ' ' + e.description + ' ' + e.author).toLowerCase().includes(needle))
+  return (
+    <>
+      <h2 style={{ marginTop: 22 }}>{t('Catalogue')}</h2>
+      <p className="muted">{t('Plugins published in the Gigma repository. The list is read from GitHub only when you press the button; every package is checked against its checksum before it is installed.')}</p>
+      <div className="set-row" style={{ flexWrap: 'wrap', alignItems: 'center' }}>
+        <button className="pill primary" disabled={busy !== null} onClick={() => void load()}>
+          {busy === '*' ? t('Loading…') : state?.fetchedAt ? t('Refresh catalogue') : t('Load catalogue')}
+        </button>
+        {(state?.items.length ?? 0) > 6 && <input className="catalog-search" value={q} placeholder={t('Search')} spellCheck={false} onChange={(e) => setQ(e.target.value)} />}
+        {state?.fetchedAt && <span className="muted">{t('Updated') + ': ' + new Date(state.fetchedAt).toLocaleString()}</span>}
+      </div>
+      {state?.error && <p style={{ color: '#f24822' }}>{t('Could not read the catalogue') + ': ' + state.error}</p>}
+      {error && <p style={{ color: '#f24822' }}>{error}</p>}
+      <div className="plugin-list">
+        {items.map((e) => {
+          const have = plugins.find((p) => p.id === e.id)
+          const update = have && !have.devPath && newer(e.version, have.version)
+          return (
+            <div className="plugin-row" key={e.id}>
+              <div className="plugin-icon">{e.icon ? <img src={e.icon} alt="" /> : e.name.charAt(0)}</div>
+              <div className="plugin-meta">
+                <div className="plugin-name">
+                  {e.name} <span className="muted">{e.version}</span>
+                  {e.permissions.includes('network') && <span className="chip-tag warn">{t('Internet access')}</span>}
+                  {have && !update && <span className="chip-tag">{t('Installed')}</span>}
+                </div>
+                <div className="muted">
+                  {e.description}
+                  {e.author ? ` · ${e.author}` : ''}
+                  {e.size ? ` · ${e.size < 1048576 ? Math.max(1, Math.round(e.size / 1024)) + ' KB' : (e.size / 1048576).toFixed(1) + ' MB'}` : ''}
+                </div>
+              </div>
+              {(!have || update) && (
+                <button className={'pill' + (update ? ' primary' : '')} disabled={busy !== null} onClick={() => void install(e.id)}>
+                  {busy === e.id ? t('Installing…') : update ? t('Update') : t('Install')}
+                </button>
+              )}
+            </div>
+          )
+        })}
+        {state?.fetchedAt && !state.items.length && <p className="muted">{t('The catalogue is empty for now.')}</p>}
+        {state?.fetchedAt && !!state.items.length && !items.length && <p className="muted">{t('Nothing found.')}</p>}
+      </div>
+    </>
+  )
 }
 
 export function PluginsSection() {
@@ -146,6 +239,8 @@ export function PluginsSection() {
       <p className="muted" style={{ marginTop: 14 }}>
         {t('Run a plugin in a project: right click → Plugins, or Ctrl+K and type its name.')}
       </p>
+
+      <Catalog />
 
       <h2 style={{ marginTop: 22 }}>{t('Make your own plugin')}</h2>
       <p className="muted">{t('The documentation describes the package format and the whole API. Give it to an AI assistant (Claude, ChatGPT) with a description of what you want and it will write the plugin.')}</p>

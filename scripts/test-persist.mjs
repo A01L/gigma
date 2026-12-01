@@ -27,6 +27,7 @@ async function mcp(name, args = {}) {
 
 function launch() {
   const p = spawn(electron, ['.', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`], { env: { ...process.env, GIGMA_MCP_PORT: mcpPort }, stdio: 'ignore' })
+  p.startedAt = Date.now()
   p.exited = new Promise((r) => p.once('exit', () => r(Date.now())))
   return p
 }
@@ -55,8 +56,13 @@ async function page(match) {
   const send = (method, params) => new Promise((res) => (pending.set(++id, res), ws.send(JSON.stringify({ id, method, params }))))
   return { ws, js: (expression) => send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }).then((r) => r?.result?.value ?? null) }
 }
-// what the X button of the window does (window.close() from the page skips the app's close handler)
-const closeWindow = (app) => spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`])
+// what the X button of the window does (window.close() from the page skips the app's close handler).
+// The window stays hidden while the launch splash is shown: the close waits until it is there
+const closeWindow = async (app) => {
+  // for its first seconds the app shows only the launch splash: the window itself is not there to be closed yet
+  await wait(Math.max(0, app.startedAt + 7500 - Date.now()))
+  spawnSync('powershell', ['-NoProfile', '-Command', `(Get-Process -Id ${app.pid}).CloseMainWindow() | Out-Null`])
+}
 const portFree = async () => {
   try {
     await fetch(`http://127.0.0.1:${mcpPort}/health`)
@@ -81,7 +87,7 @@ try {
   await mcp('create_rectangle', { name: 'AI rect', x: 20, y: 20, width: 100, height: 80, fill: '#2563EB', parentId: f.id })
   tab.ws.close()
   const t0 = Date.now()
-  closeWindow(app)
+  await closeWindow(app)
   const exitedAt = await Promise.race([app.exited, wait(20_000).then(() => 0)])
   check('process exits after the window is closed', exitedAt > 0, true)
   if (!exitedAt) app.kill()
@@ -109,7 +115,7 @@ try {
   await ready()
   await mcp('open_project', { path: proj.path })
   check('layers after a killed process', await names(), ['AI ellipse', 'AI rect', 'Code', 'Frame'])
-  closeWindow(app)
+  await closeWindow(app)
   check('process exits again', (await Promise.race([app.exited, wait(20_000).then(() => 0)])) > 0, true)
 } catch (e) {
   results.push('FAIL  ' + e.message)

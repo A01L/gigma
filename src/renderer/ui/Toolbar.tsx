@@ -66,7 +66,7 @@ export const TOOL_GROUPS: { id: string; items: ToolItem[] }[] = [
     id: 'text',
     items: [
       { tool: 'text', icon: 'text', label: 'Text', key: 'T' },
-      { icon: 'textPath', label: 'Text on path (soon)', key: '', disabled: true }
+      { tool: 'textpath', icon: 'textPath', label: 'Text on path', key: '' }
     ]
   },
   {

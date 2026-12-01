@@ -315,6 +315,26 @@ export interface BaseNode {
   layoutAlign?: 'INHERIT' | 'STRETCH'
   /** ABSOLUTE = ignore auto layout, keep own x / y */
   layoutPositioning?: 'AUTO' | 'ABSOLUTE'
+  // ---- minimum and maximum sizes (Figma's "min / max width / height"): an auto layout frame or a child of one never
+  // gets smaller or larger than this, whether it hugs, fills or is resized by hand; undefined = no limit
+  minWidth?: number
+  maxWidth?: number
+  minHeight?: number
+  maxHeight?: number
+  // ---- component properties (Figma's component properties, next to the variants)
+  /** main component, or the component set when there are variants: the properties its instances can set */
+  componentProps?: ComponentProp[]
+  /** layer of a main component: the property (by id) that drives its visibility, its text, or which component a nested instance shows */
+  propRefs?: { visible?: string; characters?: string; swap?: string }
+  /** instance: the values it gives to the properties of its main component (a property that is not here follows the main component) */
+  propValues?: Record<string, boolean | string>
+  /** layer of an instance that mirrors a nested instance: the main component it shows instead (an instance swap property) */
+  swapId?: string
+  /** main component pasted from Figma: its key there, so the same component is not brought in twice */
+  figmaKey?: string
+  // ---- prototyping
+  /** what happens in the presentation when this layer is clicked, hovered… (Figma's interactions) */
+  reactions?: Reaction[]
   clipsContent?: boolean // frames only
   /** like Figma "Use as mask": this layer's shape clips the siblings above it (and is not drawn) */
   isMask?: boolean
@@ -360,10 +380,51 @@ export interface BaseNode {
   textStyle?: TextStyle
   /** like Figma: WIDTH_AND_HEIGHT = auto width, HEIGHT = fixed width / auto height */
   textAutoResize?: 'WIDTH_AND_HEIGHT' | 'HEIGHT' | 'NONE'
+  /**
+   * TEXT on a path: the letters follow this curve instead of standing in lines. The path is in the units of `box`
+   * and is stretched to the size of the layer, like the path of a VECTOR. `start` is where the text begins, 0..1 of the
+   * length of the path; `flip` puts the letters on the other side of the line.
+   */
+  textPath?: TextPath
   // VECTOR: SVG path data in node-local coordinates, plus original viewBox size
   path?: string
   pathBox?: { w: number; h: number }
   fillRule?: 'nonzero' | 'evenodd'
+}
+
+export interface TextPath {
+  d: string
+  box: { w: number; h: number }
+  start?: number
+  flip?: boolean
+}
+
+export interface ComponentProp {
+  id: string
+  name: string
+  /** BOOLEAN shows or hides layers, TEXT sets the text of text layers, INSTANCE_SWAP picks the component a nested instance shows */
+  type: 'BOOLEAN' | 'TEXT' | 'INSTANCE_SWAP'
+}
+
+export const REACTION_TRIGGERS = ['ON_CLICK', 'ON_HOVER', 'ON_PRESS', 'AFTER_DELAY'] as const
+export const REACTION_TRANSITIONS = ['INSTANT', 'DISSOLVE', 'MOVE_IN', 'MOVE_OUT', 'PUSH', 'SLIDE_IN', 'SLIDE_OUT'] as const
+export const REACTION_EASINGS = ['LINEAR', 'EASE_IN', 'EASE_OUT', 'EASE_IN_OUT'] as const
+/** one interaction of a prototype: a trigger on the layer and what it does */
+export interface Reaction {
+  id: string
+  trigger: (typeof REACTION_TRIGGERS)[number]
+  /** AFTER_DELAY: milliseconds after the frame is shown */
+  delay?: number
+  /** NAVIGATE goes to the frame `destinationId`, BACK returns to the frame shown before, URL opens `url` in the browser */
+  action: 'NAVIGATE' | 'BACK' | 'URL'
+  destinationId?: string
+  url?: string
+  transition?: (typeof REACTION_TRANSITIONS)[number]
+  /** where a moving frame comes from or goes to; default LEFT (the new frame moves to the left, as in Figma) */
+  direction?: 'LEFT' | 'RIGHT' | 'TOP' | 'BOTTOM'
+  /** milliseconds; default 300 */
+  duration?: number
+  easing?: (typeof REACTION_EASINGS)[number]
 }
 
 /** the end of an open path: a plain cap or an arrow */
@@ -378,6 +439,8 @@ export interface Page {
   name: string
   order: string
   background: RGBA
+  /** the frame a presentation of this page starts from; absent or deleted = the first frame in reading order */
+  prototypeStartId?: string
 }
 
 export interface DocMeta {

@@ -5,6 +5,7 @@ import opentype from 'opentype.js'
 import type { GNode, TextStyle } from '@shared/types'
 import { cssFont, DEFAULT_TEXT_STYLE, justifyWords, layoutText, lineX, measureWord, textBaseline, verticalOffset } from './text'
 import { parsePath, segsBounds, segsToD, transformSegs, type Seg } from './svgpath'
+import { layoutTextPath } from './text-path'
 
 interface FontData {
   family: string
@@ -156,6 +157,7 @@ export async function outlineText(n: GNode): Promise<TextOutline | null> {
   if (!fonts.length) return null
   let substituted = !own
 
+  if (n.textPath) return outlineOnPath(n, fonts, !own)
   const l = layoutText(n)
   const oy = verticalOffset(n, l)
   const tb = textBaseline(l)
@@ -252,6 +254,56 @@ export async function outlineText(n: GNode): Promise<TextOutline | null> {
       const th = Math.max(1, size / 14)
       rect(from, (s.decoration === 'UNDERLINE' ? mid + size * 0.36 : mid + size * 0.02) + midShift, to - from, th)
     }
+  }
+  if (!segs.length) return null
+  const b = segsBounds(segs)
+  if (!(b.w > 0) || !(b.h > 0)) return null
+  return { d: segsToD(transformSegs(segs, [1, 0, 0, 1, -b.x, -b.y])), x: b.x, y: b.y, w: b.w, h: b.h, substituted, letters, words }
+}
+
+/** The outline of a text on a path: every glyph turned and moved to its place on the curve. */
+function outlineOnPath(n: GNode, fonts: Font[], substitutedOwn: boolean): TextOutline | null {
+  const size = (n.textStyle ?? DEFAULT_TEXT_STYLE).fontSize
+  let substituted = substitutedOwn
+  const segs: Seg[] = []
+  const letters: OutlineLetter[] = []
+  const words: string[] = []
+  let inWord = false
+  for (const g of layoutTextPath(n).glyphs) {
+    if (!g.ch.trim()) {
+      inWord = false
+      continue
+    }
+    if (!inWord) words.push('')
+    inWord = true
+    words[words.length - 1] += g.ch
+    const cos = Math.cos(g.angle)
+    const sin = Math.sin(g.angle)
+    const own: Seg[] = []
+    // a grapheme may be several code points (a letter and its accent): they share the place, one after another
+    let dx = -g.w / 2
+    for (const ch of g.ch) {
+      let font = fonts[0]
+      let glyph = font.charToGlyph(ch)
+      if (glyph.index === 0) {
+        for (const f of fonts.slice(1)) {
+          const alt = f.charToGlyph(ch)
+          if (alt.index !== 0) {
+            font = f
+            glyph = alt
+            substituted = true
+            break
+          }
+        }
+      }
+      const d = glyph.getPath(dx, 0, size).toPathData(3)
+      if (d) own.push(...transformSegs(parsePath(d), [cos, sin, -sin, cos, g.x, g.y]))
+      dx += ((glyph.advanceWidth ?? 0) * size) / font.unitsPerEm
+    }
+    if (!own.length) continue
+    segs.push(...own)
+    const b = segsBounds(own)
+    if (b.w > 0 && b.h > 0) letters.push({ name: g.ch, word: words.length - 1, d: segsToD(transformSegs(own, [1, 0, 0, 1, -b.x, -b.y])), x: b.x, y: b.y, w: b.w, h: b.h })
   }
   if (!segs.length) return null
   const b = segsBounds(segs)

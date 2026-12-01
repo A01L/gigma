@@ -460,6 +460,98 @@ svg {
   z-index: 10;
   max-width: 70%;
 }
+.presenter {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: #161616;
+  color: #e6e6e6;
+}
+.presenter-bar {
+  flex: none;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: #1e1e1e;
+  border-bottom: 1px solid #333;
+  font-size: 12px;
+}
+.presenter-name {
+  font-weight: 600;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.presenter-count {
+  color: #8f8f8f;
+}
+.presenter-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+.presenter-stage canvas {
+  display: block;
+}
+.presenter-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8f8f8f;
+}
+.p-head.p-tabs {
+  height: 38px;
+}
+.proto-card {
+  margin: 4px 8px 8px;
+  padding: 4px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.panel-tabs {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+.panel-tabs button {
+  border: 0;
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  cursor: default;
+}
+.panel-tabs button:hover {
+  background: var(--hover);
+}
+.panel-tabs button.on {
+  color: var(--text);
+  background: var(--panel-2);
+}
+.text-editor.on-path {
+  transform: none !important;
+  height: 30px;
+  padding: 5px 8px;
+  font: 13px/20px Inter, 'Segoe UI', system-ui, sans-serif;
+  color: var(--text) !important;
+  background: var(--panel);
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+  white-space: pre;
+  overflow: hidden;
+  resize: none;
+}
 .text-editor {
   position: absolute;
   z-index: 4;

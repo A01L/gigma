@@ -356,6 +356,13 @@ export function registerPlugins(host: {
     changed()
     return info
   })
+  ipcMain.handle('plugins:catalog', async (_e, refresh: boolean) => (await import('./plugin-catalog')).catalog(!!refresh))
+  ipcMain.handle('plugins:installFromCatalog', async (_e, id: string) => {
+    if (typeof id !== 'string' || !ID_RE.test(id)) throw new Error('unknown plugin')
+    const info = await (await import('./plugin-catalog')).installFromCatalog(id)
+    changed()
+    return info
+  })
   ipcMain.handle('plugins:remove', (_e, id: string) => {
     removePlugin(id)
     changed()

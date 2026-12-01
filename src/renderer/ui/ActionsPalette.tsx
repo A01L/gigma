@@ -58,6 +58,9 @@ export function ActionsPalette({ onClose }: { onClose: () => void }) {
     cmd('place-image', 'Place image', 'Ctrl+Shift+K', placeImage)
     cmd('import-pdf', 'Import PDF…', '', importPdfFiles)
     cmd('add-page', 'Add page', '', () => ed.addPage())
+    cmd('text-on-path', 'Text on path', '', () => void import('./layerActions').then((m) => m.layerActions.textOnPath()))
+    cmd('release-text-path', 'Release text from path', '', () => void import('./layerActions').then((m) => m.layerActions.releaseTextPath()))
+    cmd('present', 'Present', 'Ctrl+Alt+Enter', () => runAction('present'))
     for (const p of plugins) out.push({ id: 'plugin:' + p.id, label: p.name, hint: p.description ?? '', section: t('Plugins'), img: p.iconUrl ?? undefined, run: () => runPlugin(p.id) })
     out.push({ id: 'plugin-manage', label: t('Manage plugins…'), hint: '', section: t('Plugins'), run: () => void backend.tabs.openSettings() })
     return out

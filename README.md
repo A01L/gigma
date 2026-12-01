@@ -48,9 +48,12 @@ Its main feature is a **built-in MCP server**. An AI assistant (Claude Desktop, 
 - Canvas with pages, layers, frames and sections
 - Shapes, pen and pencil, text with full typography
 - **Point editing** on double click: its own tools (pen, bend, paint bucket), snapping and the hatch over the shape, as in Figma
-- **Auto layout**: direction, gaps, padding, wrapping, hug and fill
+- **Auto layout**: direction, gaps, padding, wrapping, hug and fill, **minimum and maximum sizes** (a filling child stops at its maximum, a hugging frame never gets under its minimum, a text with auto width wraps at its maximum width)
 - **Constraints** when a frame is resized
 - **Components**, instances with overrides and **variants**
+- **Component properties** as in Figma: a boolean shows or hides layers, a text property sets a label, an **instance swap** picks which component a nested instance shows. They are set on the instance in the inspector, shared by all variants of a set, and showing, hiding or retyping a bound layer right on the instance sets the property
+- **Text on a path**: the "Text on path" tool turns a line, a vector path, an ellipse or a rectangle into the path of a text; start offset, flip to the other side, alignment along the path, and "Release" brings the path back. It stays text in the editor and is written letter by letter in SVG and PDF, so it looks the same everywhere
+- **Prototyping**: a Prototype tab next to Design, interactions on any layer (on click, mouse enter, on press, after delay; navigate, back, open link) with instant, dissolve, move, push and slide transitions, arrows between screens on the canvas (drag the round handle of a layer to a frame), and a presentation right in the tab (`Ctrl+Alt+Enter`)
 - **Text to outlines**: Outline stroke (`Ctrl+Alt+O`) or Flatten on a text turns its glyphs into one vector path, read from the fonts installed on the computer
 - **Stroke settings** as in Figma: solid or dashed (dash, gap, dash cap), start and end points of an open path (round, square, line / triangle / reversed triangle / circle / diamond arrows), join (miter, bevel, round) with the miter angle, and seven width profiles. **Dynamic** strokes shake around the path (frequency, wiggle, smoothen); **brushes** are ink, marker, calligraphy, charcoal, dry brush and the scatter brushes dots, splatter and hatch. All of it is plain vector geometry: kept by the SVG / PDF export and by Outline stroke, which also turns a dashed stroke into its separate dashes
 - **Boolean operations** and flatten, masks (a shape cuts by its outline; a picture, a text or a group by its alpha, as in Figma)
@@ -77,10 +80,10 @@ Its main feature is a **built-in MCP server**. An AI assistant (Claude Desktop, 
 - Annotations right on the canvas
 - **Guidelines**: design systems (colours with roles, fonts, logos, rules) in a library shared by every project, exported and imported as `.gguide`
 - **Code** block: HTML + CSS rendered as a layer
-- Sandboxed **plugins** (`.gplug`) with the same API as MCP
+- Sandboxed **plugins** (`.gplug`) with the same API as MCP, and a **catalogue** of them in Settings
 
 ### Exchange and export
-- Copy **to Figma and from Figma**, images included
+- Copy **to Figma and from Figma**, images included. Instances pasted from Figma stay linked to their main components (with variants, component properties and overrides), and shared colour and text styles become styles of the document
 - **PDF import**: drop a PDF on the canvas and every page becomes a frame, with its text, shapes and pictures as separate layers
 - Export to **PNG**, **SVG** and **PDF** (vector, text stays text)
 - **Background removal, offline**: "Remove background" in the context menu and in the inspector cuts the subject out of a picture with the BiRefNet model (full version, MIT licence) that ships inside the installer. It runs on the graphics card through WebGPU and on the processor when there is none. The picture is never changed: the result is a mask that Ctrl+Z takes back, and "Edit mask" opens Erase / Restore brushes with size, softness and snapping to edges. The AI can call it over MCP (`remove_background`)
@@ -110,6 +113,7 @@ The same as in Figma, and they work on any keyboard layout.
 | Opacity | `1`…`9`, `0` | Distances to neighbours | hold `Alt` |
 | Actions and plugins | `Ctrl+K` | Guidelines | `Ctrl+Shift+U` |
 | Tools | `V` `F` `R` `O` `L` `P` `T` | Edit points | double click |
+| Present the prototype | `Ctrl+Alt+Enter` | In the presentation | `←` `→` screens, `R` restart, `Esc` close |
 
 ## AI nodes
 
@@ -281,11 +285,12 @@ Clients connected through the Claude Desktop bridge are told that the tool list 
 | Group | Tools |
 |---|---|
 | Projects and pages | `list_projects`, `create_project`, `open_project`, `list_tabs`, `switch_tab`, `list_pages`, `create_page`, `update_page` |
-| Creating layers | `create_frame`, `create_rectangle`, `create_ellipse`, `create_text`, `create_shape`, `create_svg`, `create_image`, `create_code` |
-| The whole inspector | `update_node`: size, fills and gradients, strokes, effects, typography, auto layout, constraints, styles |
+| Creating layers | `create_frame`, `create_rectangle`, `create_ellipse`, `create_text` (also on a path), `text_on_path`, `create_shape`, `create_svg`, `create_image`, `create_code` |
+| The whole inspector | `update_node`: size, fills and gradients, strokes, effects, typography, auto layout with minimum and maximum sizes, constraints, styles, prototype interactions |
 | Layers | `group_nodes`, `ungroup_nodes`, `duplicate_nodes`, `reorder_nodes`, `align_nodes`, `delete_nodes` |
 | Shapes | `boolean_operation`, `flatten_nodes`, `outline_stroke` |
-| Components and styles | `create_component`, `create_instance`, `add_variant`, `set_variant`, `detach_instance`, `list_styles`, `create_style`, `update_style` |
+| Components and styles | `create_component`, `create_instance`, `add_variant`, `set_variant`, `add_component_property`, `set_instance_properties`, `detach_instance`, `list_styles`, `create_style`, `update_style` |
+| Prototype | `get_prototype`, `present`, interactions through `update_node`, the starting frame through `update_page` |
 | Seeing and exporting | `get_screenshot`, `export_png`, `export_svg`, `export_pdf` |
 | Reading | `get_document`, `get_selection`, `get_node`, `find_nodes` |
 | Tasks | `list_specs`, `create_spec`, `update_spec`, `link_spec`, `list_annotations`, `resolve_annotation` |
@@ -298,6 +303,7 @@ Clients connected through the Claude Desktop bridge are told that the tool list 
 A plugin is a `.gplug` file: a zip archive with a `manifest.json` and a web page. No bundlers and no Node.js are needed.
 
 - **Install:** Settings → "Plugins" → "Install plugin…", or drop the file onto that section
+- **Catalogue:** the same section lists the plugins published in this repository ([plugins/catalog.json](plugins/catalog.json)). Gigma stays offline: the list is read from GitHub only when you press "Load catalogue", and a package is installed only when it matches the SHA-256 written in the catalogue. How to list a plugin: [plugins/README.md](plugins/README.md)
 - **Run:** right click → "Plugins", or `Ctrl+K` and the name
 - **Your own plugin:** the same section offers the documentation and a starter template. The documentation can be handed to an AI assistant as a whole, together with your idea
 
@@ -323,6 +329,7 @@ The full description of the format and the API (in Russian): [docs/PLUGINS.md](d
 | Gigma → Figma | `Ctrl+C` puts SVG on the clipboard; Figma pastes it as editable layers |
 | Figma → Gigma | A plain `Ctrl+C` in Figma: the native clipboard format is read, with layers, effects and typography. "Copy as SVG" works too |
 | Images from Figma | Figma does not copy the pictures themselves. Gigma fetches them with a personal Figma token (Settings → Figma) |
+| Components and styles from Figma | A pasted instance keeps its link to the main component, its variant, its component properties and its overrides. A main component that was not copied itself is put on the page "Figma components" and is reused by later pastes. Shared colour and text styles become styles of the document; auto layout limits and prototype interactions between the copied frames come along |
 | Gigma → Gigma | The same SVG carries the exact layer data, so nothing is lost |
 
 ## Architecture
@@ -428,14 +435,24 @@ node scripts/test-colorpicker.mjs   # fill popover
 node scripts/test-panels.mjs        # resizable side panels
 ```
 
+Two tests start a Gigma of their own with a throwaway profile (after `npm run build`), so nothing else has to run:
+
+```bash
+node scripts/test-persist.mjs       # closing, saving, the undo history on disk
+node scripts/test-roadmap.mjs       # min / max sizes, component properties, text on a path, prototyping, paste from Figma, the plugin catalogue
+```
+
 ## Roadmap
 
-- [ ] Prototyping: transitions between frames
-- [ ] Component properties: visibility and swapping a nested instance
-- [ ] Minimum and maximum sizes in auto layout
-- [ ] Text on a path
-- [ ] Importing styles and components from Figma
-- [ ] A plugin catalogue
+- [x] Prototyping: transitions between frames
+- [x] Component properties: visibility and swapping a nested instance
+- [x] Minimum and maximum sizes in auto layout
+- [x] Text on a path
+- [x] Importing styles and components from Figma
+- [x] A plugin catalogue
+- [ ] Prototyping: overlays, scrolling frames and smart animate
+- [ ] Editing the path of a text on a path in place (today: release, edit, put the text back)
+- [ ] Component properties of nested instances on the instance that contains them
 
 ## Support
 

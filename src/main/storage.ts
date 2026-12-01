@@ -6,6 +6,7 @@ import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import type { DocChanges, DocMeta, DocSnapshot, GNode, Page } from '../shared/types'
+import { remapRefs } from '../shared/refs'
 import { DEFAULT_PAGE_BG, FORMAT_VERSION } from '../shared/types'
 
 const SCHEMA = `
@@ -173,13 +174,20 @@ export class GigmaFile {
         if (!v) idMap.set(id, (v = randomUUID()))
         return v
       }
-      const pages = snap.pages.map((p) => ({ ...p, id: map(p.id) }))
-      const nodes = snap.nodes.map((n) => ({
-        ...n,
-        id: map(n.id),
-        pageId: map(n.pageId),
-        parentId: n.parentId ? map(n.parentId) : null
-      }))
+      const pages = snap.pages.map((p) => ({ ...p, id: map(p.id), ...(p.prototypeStartId && { prototypeStartId: map(p.prototypeStartId) }) }))
+      // instances, interactions and wires point at other layers of the same file: they follow to the new ids
+      const known = new Set(snap.nodes.map((n) => n.id))
+      const nodes = snap.nodes.map((n) =>
+        remapRefs(
+          {
+            ...n,
+            id: map(n.id),
+            pageId: map(n.pageId),
+            parentId: n.parentId ? map(n.parentId) : null
+          },
+          (id) => (known.has(id) ? map(id) : undefined)
+        )
+      )
       for (const hash of imageHashes(snap.nodes)) {
         const b = src.getBlob(hash)
         if (b) this.putBlob(b.bytes, b.mime)

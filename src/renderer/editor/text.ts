@@ -62,6 +62,12 @@ export function layoutText(n: GNode): TextLayout {
   const s = n.textStyle ?? DEFAULT_TEXT_STYLE
   const mode = n.textAutoResize ?? 'WIDTH_AND_HEIGHT'
   const auto = mode === 'WIDTH_AND_HEIGHT'
+  // a text that sets its own width stops growing at its maximum width and wraps there, as in Figma
+  if (auto && n.maxWidth !== undefined && n.maxWidth > 0) {
+    const natural = layoutText({ ...n, maxWidth: undefined })
+    const limit = Math.max(n.maxWidth, n.minWidth ?? 0)
+    return natural.width > limit ? layoutText({ ...n, maxWidth: undefined, textAutoResize: 'HEIGHT', width: limit }) : natural
+  }
   const ls = letterSpacingOf(s)
   const key = JSON.stringify([s, auto ? -1 : n.width, mode === 'NONE' ? n.height : -1, n.characters ?? ''])
   const hit = cache.get(key)
@@ -190,9 +196,19 @@ export function loremFor(n: GNode): string {
 /** Returns the size a text node should have after its content/style changed. */
 export function fitText(n: GNode): { width: number; height: number } {
   const mode = n.textAutoResize ?? 'WIDTH_AND_HEIGHT'
-  if (mode === 'NONE') return { width: n.width, height: n.height }
+  const lo = (v: number, min: number | undefined) => (min !== undefined && v < min ? min : v)
+  const hi = (v: number, max: number | undefined) => (max !== undefined && max >= 0 && v > max ? max : v)
+  // a text on a path is as large as its path
+  if (n.textPath) return { width: n.width, height: n.height }
+  if (mode === 'NONE') return { width: lo(hi(n.width, n.maxWidth), n.minWidth), height: lo(hi(n.height, n.maxHeight), n.minHeight) }
+  // a text with a width of its own (auto height) keeps it within the limits and is laid out at that width
+  if (mode === 'HEIGHT') {
+    const width = lo(hi(n.width, n.maxWidth), n.minWidth)
+    const l = layoutText(width === n.width ? n : { ...n, width })
+    return { width, height: lo(l.height, n.minHeight) }
+  }
   const l = layoutText(n)
-  return { width: Math.max(1, l.width), height: l.height }
+  return { width: lo(Math.max(1, l.width), n.minWidth), height: lo(l.height, n.minHeight) }
 }
 
 /** Vertical offset of the text block inside a fixed-height box. */

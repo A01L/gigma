@@ -12,6 +12,7 @@ import { blendCss, rgbaToCss } from '@shared/types'
 import { backend } from '../backend'
 import type { Editor } from './editor'
 import { cssFont, layoutText, DEFAULT_TEXT_STYLE, justifyWords, lineX, measureWord, textBaseline, verticalOffset } from './text'
+import { layoutTextPath } from './text-path'
 import { rectsIntersect, unionRects, type Rect } from './util'
 import { capsOf, dashOf, endCut, endShape, isOpenPath, joinOf, miterLimitOf, nodeEnds, plainCap, sizedPath } from './stroke'
 import { strokeArt } from './stroke-art'
@@ -297,6 +298,12 @@ export function outlineShape(ed: Editor, id: string): Path2D | null {
   if (!src) return null
   const r = ed.world(id)
   const n = isBooleanGroup(src) ? booleanAsVector(ed, src) : src
+  if (n.type === 'TEXT' && n.textPath) {
+    // a text on a path shows the line it follows
+    const p = new Path2D()
+    p.addPath(pathOf(layoutTextPath(n).d), new DOMMatrix([1, 0, 0, 1, r.x, r.y]))
+    return p
+  }
   if (n.type === 'TEXT') {
     const l = layoutText(n)
     const oy = verticalOffset(n, l)
@@ -661,7 +668,49 @@ function drawNodeInner(ctx: CanvasRenderingContext2D, ed: Editor, id: string, o:
     const top = [...n.fills].reverse().find((f) => f.visible !== false && f.type !== 'IMAGE')
     const fill = top && top.type === 'SOLID' ? top : top && 'stops' in top ? { color: [...top.stops].sort((a, b) => a.position - b.position)[0]?.color ?? { r: 0, g: 0, b: 0, a: 1 } } : null
     const ink = (): string | CanvasGradient => (top && 'stops' in top ? canvasGradient(ctx, top, r) : rgbaToCss(fill!.color))
-    if (fill) {
+    if (fill && n.textPath) {
+      const tl = layoutTextPath(n)
+      if (s.fontSize * o.zoom < 3) {
+        // LOD: a tiny text on a path is a faint line along it
+        const line = new Path2D()
+        line.addPath(pathOf(tl.d), new DOMMatrix([1, 0, 0, 1, r.x, r.y]))
+        ctx.strokeStyle = rgbaToCss(fill.color, 0.25)
+        ctx.lineWidth = s.fontSize * 0.4
+        ctx.stroke(line)
+      } else {
+        ctx.font = cssFont(s)
+        // every letter is placed by itself: its advance already holds the letter spacing
+        ctx.letterSpacing = '0px'
+        ctx.textBaseline = 'alphabetic'
+        ctx.textAlign = 'left'
+        const letters = () => {
+          for (const g of tl.glyphs) {
+            if (!g.ch.trim()) continue
+            ctx.save()
+            ctx.translate(r.x + g.x, r.y + g.y)
+            ctx.rotate(g.angle)
+            ctx.fillText(g.ch, -g.w / 2, 0)
+            ctx.restore()
+          }
+        }
+        const k = deviceScale(ctx)
+        for (const e of effects) {
+          if (e.type !== 'DROP_SHADOW') continue
+          ctx.save()
+          ctx.shadowColor = rgbaToCss(e.color)
+          ctx.shadowBlur = e.radius * k
+          ctx.shadowOffsetX = e.offset.x * k
+          ctx.shadowOffsetY = e.offset.y * k
+          ctx.fillStyle = rgbaToCss(fill.color)
+          letters()
+          ctx.restore()
+        }
+        // a gradient would be laid over every turned letter separately: a text on a path takes its first colour
+        ctx.fillStyle = rgbaToCss(fill.color)
+        if (top && 'stops' in top && (top.opacity ?? 1) < 1) ctx.globalAlpha *= top.opacity!
+        letters()
+      }
+    } else if (fill) {
       if (s.fontSize * o.zoom < 3) {
         // LOD: greek tiny text
         ctx.fillStyle = rgbaToCss(fill.color, 0.25)

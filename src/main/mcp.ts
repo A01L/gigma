@@ -74,14 +74,14 @@ const ECONOMY_TOOLS = new Set<string>([
 const LOCAL_TOOLS = new Set<string>([...READ_TOOLS, 'create_svg'])
 const BALANCED_HIDDEN = new Set<string>([
   'create_guideline', 'update_guideline', 'place_guideline', 'place_guideline_image', 'link_guideline',
-  'create_spec', 'link_spec', 'add_variant', 'set_variant', 'create_style', 'update_style', 'delete_style',
+  'create_spec', 'link_spec', 'add_variant', 'set_variant', 'get_prototype', 'present', 'text_on_path', 'add_component_property', 'set_instance_properties', 'create_style', 'update_style', 'delete_style',
   'detach_instance', 'remove_background', 'export_pdf', 'flatten_nodes', 'outline_stroke', 'update_page',
   'delete_page', 'create_annotation'
 ])
 /** update_node on the lighter levels: the exotic stroke / brush / style fields are dropped from its schema */
 const UPDATE_BALANCED_DROP = new Set<string>([
   'strokeStartCap', 'strokeEndCap', 'strokeJoin', 'strokeMiterAngle', 'dashPattern', 'dashCap', 'strokeDynamic', 'strokeBrush',
-  'strokeProfile', 'strokeProfileFlip', 'arrowEnd', 'fillStyleId', 'strokeStyleId', 'textStyleId', 'verticalTrim', 'wrapStyle',
+  'strokeProfile', 'strokeProfileFlip', 'arrowEnd', 'pathStart', 'pathFlip', 'reactions', 'fillStyleId', 'strokeStyleId', 'textStyleId', 'verticalTrim', 'wrapStyle',
   'truncate', 'listStyle', 'paragraphSpacing', 'constrainProportions', 'flipX', 'flipY'
 ])
 const UPDATE_ECONOMY_KEEP = new Set<string>([
@@ -90,7 +90,7 @@ const UPDATE_ECONOMY_KEEP = new Set<string>([
   'textAutoResize', 'clipsContent', 'layoutMode', 'itemSpacing', 'padding', 'primaryAxisAlignItems', 'counterAxisAlignItems',
   'html', 'css'
 ])
-const TEXT_ECONOMY_DROP = new Set<string>(Object.keys(typographyShape).filter((k) => k !== 'italic'))
+const TEXT_ECONOMY_DROP = new Set<string>([...Object.keys(typographyShape).filter((k) => k !== 'italic'), 'path', 'pathStart', 'pathFlip'])
 /** default picture sizes and tree depth per level (the model pays for every pixel it looks at) */
 const LEVEL_DEFAULTS: Record<McpLevel, { png: number; screen: number; depth: number }> = {
   ultra: { png: 1600, screen: 1400, depth: 4 },
@@ -237,7 +237,9 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
         'Before changing a frame, read the specs wired to it; when handed a spec, take the materials from its sourceFrames and do the work in its linkedFrames. ' +
         'Guidelines are design systems kept in a library shared by every project (list_guidelines / get_guideline): colours with roles, fonts, rules. ' +
         'A frame that lists "guidelines" must be designed with them; a spec may also carry a guideline among its sourceFrames (type GUIDE, guidelineId). ' +
-        'For complex layouts you can use create_code (HTML + CSS rendered as a design block) instead of placing every element by coordinates.'
+        'For complex layouts you can use create_code (HTML + CSS rendered as a design block) instead of placing every element by coordinates. ' +
+        'Frames on the page are the screens of a prototype: update_node with "reactions" on a layer says what a click on it does (navigate to a frame, go back), get_prototype reads the flows. ' +
+        'Main components can have properties (add_component_property): set them on an instance with set_instance_properties instead of editing its layers.'
     }
   )
 
@@ -301,7 +303,11 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
     layoutWrap: z.enum(['NO_WRAP', 'WRAP']).optional().describe('Auto layout: WRAP = items that do not fit continue on the next line (needs a FIXED size along the layout direction)'),
     counterAxisSpacing: z.number().optional().describe('Auto layout with WRAP: gap between the lines'),
     primaryAxisSizingMode: z.enum(['FIXED', 'AUTO']).optional().describe('Auto layout: AUTO = hug contents along the layout direction'),
-    counterAxisSizingMode: z.enum(['FIXED', 'AUTO']).optional().describe('Auto layout: AUTO = hug contents across the layout direction')
+    counterAxisSizingMode: z.enum(['FIXED', 'AUTO']).optional().describe('Auto layout: AUTO = hug contents across the layout direction'),
+    minWidth: z.number().min(0).nullable().optional().describe('Auto layout frame or a child of one: never narrower than this, even when it hugs or fills (null removes the limit)'),
+    maxWidth: z.number().min(0).nullable().optional().describe('Never wider than this; a text with auto width wraps at its maximum width (null removes the limit)'),
+    minHeight: z.number().min(0).nullable().optional().describe('Never lower than this (null removes the limit)'),
+    maxHeight: z.number().min(0).nullable().optional().describe('Never taller than this (null removes the limit)')
   }
   tool('create_frame', 'Create a frame (artboard). Use for screens, posts, cards. Frames clip their content. Pass layoutMode to make it an auto layout frame: children are then arranged automatically and their x / y are ignored.', {
     name: z.string().default('Frame'),
@@ -342,9 +348,22 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
     align: z.enum(['LEFT', 'CENTER', 'RIGHT', 'JUSTIFIED']).default('LEFT'),
     ...typographyShape,
     lineHeight: z.number().positive().optional(),
+    path: z.string().optional().describe('Text on a path: SVG path data the letters follow, in the same coordinates as x / y (e.g. "M0 80 C60 0 180 0 240 80"). The layer takes the box of the path; align places the text along it'),
+    pathStart: z.number().min(0).max(1).optional().describe('Text on a path: where the text starts, 0..1 of the length of the path'),
+    pathFlip: z.boolean().optional().describe('Text on a path: stand on the other side of the line, running the other way'),
     name: z.string().optional(),
     parentId: parent
   })
+  tool(
+    'text_on_path',
+    'Put a text on the outline of a shape, as in Figma: the letters follow the line. The shape (a vector path, a line, an ellipse or a rectangle) becomes the path of the text and is no longer a layer. Pass textId to use an existing text, or text for a new one. With release: true and textId the text comes off its path: the path returns as a vector layer.',
+    {
+      shapeId: z.string().optional(),
+      textId: z.string().optional(),
+      text: z.string().optional(),
+      release: z.boolean().optional()
+    }
+  )
   tool(
     'create_svg',
     'Import SVG markup as editable vector layers (paths, shapes, text) inside a new group. Ideal for icons, illustrations, logos.',
@@ -472,6 +491,8 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
     strokeProfile: z.enum(['UNIFORM', 'TAPER', 'WEDGE', 'LENS', 'BLADE', 'DROP', 'PINCH']).optional().describe('Vector paths: how the width of the stroke changes along the path'),
     strokeProfileFlip: z.boolean().optional().describe('The width profile runs from the end of the path to its start'),
     ...layoutShape,
+    pathStart: z.number().min(0).max(1).optional().describe('Text on a path: where the text starts, 0..1 of the length of the path'),
+    pathFlip: z.boolean().optional().describe('Text on a path: stand on the other side of the line'),
     layoutGrow: z.number().min(0).max(1).optional().describe('Child of an auto layout frame: 1 = fill the frame along the layout direction'),
     layoutAlign: z.enum(['INHERIT', 'STRETCH']).optional().describe('Child of an auto layout frame: STRETCH = fill the frame across the layout direction'),
     layoutPositioning: z.enum(['AUTO', 'ABSOLUTE']).optional().describe('Child of an auto layout frame: ABSOLUTE = keep own x / y'),
@@ -482,6 +503,22 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
     fillStyleId: z.string().nullable().optional().describe('Link the fill to a colour style from list_styles (null = detach). The layer follows the style until its fill is edited.'),
     strokeStyleId: z.string().nullable().optional().describe('Link the stroke colour to a colour style (null = detach)'),
     textStyleId: z.string().nullable().optional().describe('Link a text layer to a text style from list_styles (null = detach)'),
+    reactions: z
+      .array(
+        z.object({
+          trigger: z.enum(['ON_CLICK', 'ON_HOVER', 'ON_PRESS', 'AFTER_DELAY']).default('ON_CLICK'),
+          delay: z.number().min(0).optional().describe('AFTER_DELAY: milliseconds'),
+          action: z.enum(['NAVIGATE', 'BACK', 'URL']).default('NAVIGATE'),
+          destinationId: z.string().optional().describe('NAVIGATE: the frame to show; it must be a frame placed on the page (a screen)'),
+          url: z.string().optional().describe('URL: the link to open'),
+          transition: z.enum(['INSTANT', 'DISSOLVE', 'MOVE_IN', 'MOVE_OUT', 'PUSH', 'SLIDE_IN', 'SLIDE_OUT']).optional(),
+          direction: z.enum(['LEFT', 'RIGHT', 'TOP', 'BOTTOM']).optional().describe('Where moving frames travel; default LEFT'),
+          duration: z.number().min(0).max(10000).optional().describe('Milliseconds, default 300'),
+          easing: z.enum(['LINEAR', 'EASE_IN', 'EASE_OUT', 'EASE_IN_OUT']).optional()
+        })
+      )
+      .optional()
+      .describe('Prototype interactions of the layer (replaces the list; [] removes them): what a click, a hover or a delay does in the presentation'),
     blendMode: z
       .enum(['NORMAL', 'DARKEN', 'MULTIPLY', 'COLOR_BURN', 'LIGHTEN', 'SCREEN', 'COLOR_DODGE', 'OVERLAY', 'SOFT_LIGHT', 'HARD_LIGHT', 'DIFFERENCE', 'EXCLUSION', 'HUE', 'SATURATION', 'COLOR', 'LUMINOSITY'])
       .optional()
@@ -513,6 +550,20 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
   tool('set_variant', 'Switch an instance to another variant of its component set by property values, e.g. {"State": "Hover"}. Overrides of the instance are kept.', {
     instanceId: z.string(),
     properties: z.record(z.string(), z.string())
+  })
+  tool(
+    'add_component_property',
+    'Add a component property to a main component (shared by all variants of a set), as in Figma: BOOLEAN shows or hides layers, TEXT sets the text of text layers, INSTANCE_SWAP picks which component a nested instance shows. layerIds are the layers inside the main component that the property drives. The default is what the main component itself shows.',
+    {
+      componentId: z.string().describe('A main component or a component set'),
+      type: z.enum(['BOOLEAN', 'TEXT', 'INSTANCE_SWAP']),
+      name: z.string().optional(),
+      layerIds: z.array(z.string()).optional().describe('Layers inside the main component driven by the property')
+    }
+  )
+  tool('set_instance_properties', 'Set component properties on an instance by name, e.g. {"Show icon": false, "Label": "Buy", "Icon": "<main component id>"}. null makes a property follow the main component again. get_node on the instance lists its properties.', {
+    instanceId: z.string(),
+    properties: z.record(z.string(), z.union([z.boolean(), z.string(), z.null()]))
   })
   tool('list_styles', 'List the saved colour and text styles of the document.', {})
   tool('create_style', 'Save a colour style or a text style. Link layers to it with update_node (fillStyleId / strokeStyleId / textStyleId).', {
@@ -559,10 +610,16 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
     ids: z.array(z.string()).min(1),
     align: z.enum(['left', 'center', 'right', 'top', 'middle', 'bottom', 'distribute-horizontal', 'distribute-vertical'])
   })
-  tool('update_page', 'Rename a page or change its canvas background.', {
+  tool('update_page', 'Rename a page, change its canvas background or choose the frame its prototype starts from.', {
     pageId: z.string().optional().describe('Defaults to the current page'),
     name: z.string().optional(),
-    background: color.optional()
+    background: color.optional(),
+    prototypeStartId: z.string().nullable().optional().describe('The frame a presentation of the page starts from (null = the first frame)')
+  })
+  tool('get_prototype', 'Read the prototype of the current page: its screens (frames on the page) in order, where the presentation starts, and every interaction with the layer it sits on.', {})
+  tool('present', 'Open the presentation of the prototype in the tab of the document (from frameId, or from the starting point), or close it with stop: true. The user sees it only when that tab is in front (show_tab).', {
+    frameId: z.string().optional(),
+    stop: z.boolean().optional()
   })
   tool('delete_page', 'Delete a page (not the last one).', { pageId: z.string() })
   tool(

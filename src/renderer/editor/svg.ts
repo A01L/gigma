@@ -9,6 +9,7 @@ import { booleanAsVector, isBooleanGroup } from './boolean'
 import { backend } from '../backend'
 import type { Editor } from './editor'
 import { layoutText, DEFAULT_TEXT_STYLE, justifyWords, lineX, textBaseline, verticalOffset } from './text'
+import { layoutTextPath } from './text-path'
 import { base64ToBytes, bytesToBase64, uid, unionRects, keyBetween } from './util'
 import { parsePath, segsBounds, segsToD, transformSegs, type Mat, type Seg } from './svgpath'
 import { capsOf, dashOf, endShape, isOpenPath, joinOf, miterLimitOf, pathEnds, plainCap } from './stroke'
@@ -538,6 +539,15 @@ async function nodeSvgInner(ed: Editor, id: string, ox: number, oy: number, defs
     }
     case 'TEXT': {
       const s = n.textStyle ?? DEFAULT_TEXT_STYLE
+      if (n.textPath) {
+        // a text on a path is written letter by letter, each turned along the curve: <textPath> is read differently
+        // (or not at all) by the programs an SVG goes to, and this way the picture is the same everywhere
+        const letters = layoutTextPath(n)
+          .glyphs.filter((g) => g.ch.trim())
+          .map((g) => `<text transform="translate(${f(x + g.x)} ${f(y + g.y)}) rotate(${f((g.angle * 180) / Math.PI)})" x="${f(-g.w / 2)}">${esc(g.ch)}</text>`)
+          .join('')
+        return `<g font-family="${esc(s.fontFamily)}" font-size="${f(s.fontSize)}" font-weight="${s.fontWeight}"${s.italic ? ' font-style="italic"' : ''}${paintAttrs(n)}${name}>${letters}</g>`
+      }
       const l = layoutText(n)
       const oy = verticalOffset(n, l)
       const tb = textBaseline(l)

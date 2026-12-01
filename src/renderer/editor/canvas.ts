@@ -14,6 +14,9 @@ import { maxShapeRadius, smoothPath } from './shapes'
 import { parsePath, segsBounds, segsToD, transformSegs, type Seg } from './svgpath'
 import { DEFAULT_CODE, setCodeReadyCallback } from './code-render'
 import { DEFAULT_TEXT_STYLE, layoutText, lineHeightOf, loremFor, LOREM_SHORT } from './text'
+import { pathForText, putTextOnPath } from './text-path'
+import { t } from '../ui/i18n'
+import { connect, connections, screenOf, startScreen } from './proto'
 
 const BLUE = '#0d99ff'
 /** components and instances */
@@ -24,6 +27,8 @@ const RED = '#f24822'
 const PINK = '#ff24bd'
 /** wires between Spec cards and frames */
 const WIRE = '#7cb7ff'
+/** connections between the screens of a prototype */
+const PROTO = '#0d99ff'
 /** wires that bring materials into a Spec card (frames with components, references) */
 const WIRE_IN = '#b99bff'
 /** selection colour of a layer: purple inside components and instances */
@@ -65,11 +70,13 @@ type Drag =
   | { kind: 'rotate'; cx: number; cy: number; a0: number; orig: Map<string, { cx: number; cy: number; rot: number }> }
   /** dragging a wire out of a Spec card towards a frame (world coordinates of the loose end) */
   | { kind: 'link'; spec: string; side: 'l' | 'r'; x: number; y: number; target: string | null }
+  /** prototype tab: dragging a connection out of a layer towards the screen a click on it goes to */
+  | { kind: 'proto'; from: string; x: number; y: number; target: string | null }
   | { kind: 'marquee'; sx: number; sy: number; x: number; y: number; base: string[]; scope: string | null }
   | { kind: 'create'; type: GNode['type']; wx: number; wy: number; id: string | null; parent: string | null; tool: string }
   | { kind: 'pencil'; pts: [number, number][]; parent: string | null }
   /** the text tool is down: a click will place a line of text, a drag a text box (world coordinates; sx, sy = where it started on screen) */
-  | { kind: 'text'; wx: number; wy: number; x: number; y: number; sx: number; sy: number; parent: string | null; moved: boolean }
+  | { kind: 'text'; wx: number; wy: number; x: number; y: number; sx: number; sy: number; parent: string | null; moved: boolean; onPath?: string | null }
   | { kind: 'pen-handle'; index: number }
   /** the dot inside a corner: drag it to round the corners (corner = which one; all of them change unless Alt is held) */
   | { kind: 'radius'; id: string; corner: number; start: number; p0: number; max: number; value: number }
@@ -538,6 +545,7 @@ export class CanvasController {
     }
 
     this.drawSpecPorts()
+    this.drawProto()
 
     // equal spacing while dragging
     for (const g of this.gaps) {
@@ -559,7 +567,7 @@ export class CanvasController {
       ctx.strokeRect(x + 0.5, y + 0.5, Math.abs(d.x - d.sx), Math.abs(d.y - d.sy))
     }
     // the box of a text being dragged out
-    if (this.drag?.kind === 'text' && this.drag.moved) {
+    if (this.drag?.kind === 'text' && this.drag.moved && this.drag.onPath === undefined) {
       const d = this.drag
       const z = ed.camera.zoom
       const x = Math.min(d.wx, d.x) * z + ed.camera.x
@@ -755,6 +763,120 @@ export class CanvasController {
       ctx.beginPath()
       ctx.arc(end.x, end.y, 4, 0, Math.PI * 2)
       ctx.fill()
+    }
+    ctx.restore()
+  }
+
+  // ---------------------------------------------------------------- prototype connections
+  private protoCache: { v: number; page: string; list: ReturnType<typeof connections> } | null = null
+  /** the handle of the selected layer in the prototype tab (screen space): drag it to a screen */
+  private protoHandle(): { id: string; x: number; y: number; ex: number } | null {
+    if (ed.panelTab !== 'prototype' || ed.tool !== 'move' || ed.selection.length !== 1 || this.vedit.active || ed.editingTextId) return null
+    const n = ed.nodes.get(ed.selection[0])
+    if (!n || !screenOf(ed, n.id)) return null
+    const r = this.toScreen(ed.visualBounds(n.id))
+    return { id: n.id, x: r.x + r.w + 16, y: r.y + r.h / 2, ex: r.x + r.w }
+  }
+  private protoHandleAt(sx: number, sy: number): string | null {
+    const h = this.protoHandle()
+    return h && Math.hypot(sx - h.x, sy - h.y) <= 10 ? h.id : null
+  }
+  /** Prototype tab: arrows from the layers that navigate to the screens they go to, the starting point, the handle. */
+  private drawProto(): void {
+    if (ed.panelTab !== 'prototype') return
+    const ctx = this.ctx
+    const v = ed.version('doc')
+    if (!this.protoCache || this.protoCache.v !== v || this.protoCache.page !== ed.currentPageId) this.protoCache = { v, page: ed.currentPageId, list: connections(ed) }
+    const S = (p: { x: number; y: number }) => this.toScreen({ x: p.x, y: p.y, w: 0, h: 0 })
+    const sel = new Set(ed.selection)
+    const head = (x: number, y: number, side: 'l' | 'r' | 't' | 'b' | null) => {
+      const a = side === 'l' ? 0 : side === 'r' ? Math.PI : side === 't' ? Math.PI / 2 : side === 'b' ? -Math.PI / 2 : 0
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.rotate(a)
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.lineTo(-9, -5)
+      ctx.lineTo(-9, 5)
+      ctx.closePath()
+      ctx.fill()
+      ctx.restore()
+    }
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.strokeStyle = PROTO
+    ctx.fillStyle = PROTO
+    for (const c of this.protoCache.list) {
+      if (!ed.nodes.has(c.from) || !ed.nodes.has(c.to)) continue
+      const fw = ed.visualBounds(c.from)
+      const tw = ed.world(c.to)
+      // the arrow leaves the side of the layer that faces the screen it goes to
+      const side: 'l' | 'r' = tw.x + tw.w / 2 < fw.x + fw.w / 2 ? 'l' : 'r'
+      const start = { x: side === 'l' ? fw.x : fw.x + fw.w, y: fw.y + fw.h / 2 }
+      const endW = this.wireEnd(tw, start.x, start.y)
+      const a = S(start)
+      const b = S(endW)
+      const lit = sel.has(c.from) || sel.has(c.to) || [...sel].some((id) => ed.isAncestor(id, c.from))
+      ctx.globalAlpha = lit ? 1 : 0.55
+      ctx.lineWidth = lit ? 2 : 1.5
+      this.wire(a.x, a.y, b.x, b.y, side, endW.side)
+      head(b.x, b.y, endW.side)
+      ctx.beginPath()
+      ctx.arc(a.x, a.y, 3.5, 0, Math.PI * 2)
+      ctx.fill()
+    }
+    ctx.globalAlpha = 1
+    // where the presentation starts
+    const first = startScreen(ed)
+    if (first) {
+      const f = this.toScreen(ed.world(first))
+      ctx.beginPath()
+      ctx.roundRect(f.x - 30, f.y, 22, 20, 5)
+      ctx.fill()
+      ctx.fillStyle = '#fff'
+      ctx.beginPath()
+      ctx.moveTo(f.x - 22, f.y + 5)
+      ctx.lineTo(f.x - 14, f.y + 10)
+      ctx.lineTo(f.x - 22, f.y + 15)
+      ctx.closePath()
+      ctx.fill()
+      ctx.fillStyle = PROTO
+    }
+    const d = this.drag
+    const h = this.protoHandle()
+    if (d?.kind === 'proto' && ed.nodes.has(d.from)) {
+      const fw = ed.visualBounds(d.from)
+      const a = S({ x: fw.x + fw.w, y: fw.y + fw.h / 2 })
+      let end = S({ x: d.x, y: d.y })
+      let endSide: 'l' | 'r' | 't' | 'b' | null = null
+      ctx.lineWidth = 2
+      if (d.target && ed.nodes.has(d.target)) {
+        const tw = ed.world(d.target)
+        const e = this.wireEnd(tw, fw.x + fw.w, fw.y + fw.h / 2)
+        end = S(e)
+        endSide = e.side
+        const f = this.toScreen(tw)
+        ctx.strokeRect(Math.round(f.x) + 0.5, Math.round(f.y) + 0.5, Math.round(f.w), Math.round(f.h))
+      }
+      this.wire(a.x, a.y, end.x, end.y, 'r', endSide)
+      if (endSide) head(end.x, end.y, endSide)
+    } else if (h && !(d?.kind === 'move' && d.moved)) {
+      ctx.lineWidth = 1.5
+      ctx.beginPath()
+      ctx.moveTo(h.ex, h.y)
+      ctx.lineTo(h.x, h.y)
+      ctx.stroke()
+      ctx.fillStyle = '#fff'
+      ctx.beginPath()
+      ctx.arc(h.x, h.y, 7, 0, Math.PI * 2)
+      ctx.fill()
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(h.x - 3.5, h.y)
+      ctx.lineTo(h.x + 3.5, h.y)
+      ctx.moveTo(h.x, h.y - 3.5)
+      ctx.lineTo(h.x, h.y + 3.5)
+      ctx.stroke()
     }
     ctx.restore()
   }
@@ -1296,12 +1418,12 @@ export class CanvasController {
       return
     }
     if (this.spaceDown || ed.tool === 'hand') c = this.drag?.kind === 'pan' ? 'grabbing' : 'grab'
-    else if (ed.tool !== 'move' && ed.tool !== 'scale') c = ed.tool === 'text' ? 'text' : ed.tool === 'annotation' ? 'cell' : 'crosshair'
+    else if (ed.tool !== 'move' && ed.tool !== 'scale') c = ed.tool === 'text' || ed.tool === 'textpath' ? 'text' : ed.tool === 'annotation' ? 'cell' : 'crosshair'
     else if (e) {
       const p = this.local(e)
       const h = this.handleAt(p.sx, p.sy)
       if (this.drag?.kind === 'grad' || this.drag?.kind === 'radius' || this.gradHit(p.sx, p.sy) || this.radiusDotAt(p.sx, p.sy)) c = ARROW_CURSOR
-      else if (this.drag?.kind === 'link' || this.specPortAt(p.sx, p.sy)) c = 'crosshair'
+      else if (this.drag?.kind === 'link' || this.drag?.kind === 'proto' || this.specPortAt(p.sx, p.sy) || this.protoHandleAt(p.sx, p.sy)) c = 'crosshair'
       else if (h) c = CURSORS[h]
       else if (this.drag?.kind === 'rotate' || this.rotateZoneAt(p.sx, p.sy)) c = ROTATE_CURSOR
     }
@@ -1333,6 +1455,13 @@ export class CanvasController {
       // (Opening the editor here, on the press, lost it at once: the same press then moved the focus to the canvas,
       // the editor closed and threw the still empty text away.)
       this.drag = { kind: 'text', wx: p.x, wy: p.y, x: p.x, y: p.y, sx: p.sx, sy: p.sy, parent: ed.frameAt(p.x, p.y), moved: false }
+      return
+    }
+    if (ed.tool === 'textpath') {
+      // the shape under the pointer becomes the path of a new text (placed on release, like any text)
+      const hit = ed.hitTest(p.x, p.y, true)
+      const shape = hit ? ed.nodes.get(hit) : undefined
+      this.drag = { kind: 'text', wx: p.x, wy: p.y, x: p.x, y: p.y, sx: p.sx, sy: p.sy, parent: null, moved: false, onPath: shape && !shape.sourceId && pathForText(shape) ? shape.id : null }
       return
     }
     if (ed.tool === 'annotation') {
@@ -1390,6 +1519,12 @@ export class CanvasController {
       return
     }
 
+    // prototype tab: the handle of the selected layer, pulled to the screen a click on the layer goes to
+    const proto = this.protoHandleAt(p.sx, p.sy)
+    if (proto) {
+      this.drag = { kind: 'proto', from: proto, x: p.x, y: p.y, target: null }
+      return
+    }
     // a port of the selected Spec card: pull a wire to a frame
     const port = this.specPortAt(p.sx, p.sy)
     if (port) {
@@ -1700,6 +1835,15 @@ export class CanvasController {
         ed.dragIds = new Set(d.ids)
         ed.layoutNow()
         ed.emit('doc')
+        break
+      }
+      case 'proto': {
+        d.x = p.x
+        d.y = p.y
+        // the screen under the pointer; a layer cannot go to the screen it is on
+        const hit = screenOf(ed, ed.frameAt(p.x, p.y))
+        d.target = hit && hit !== screenOf(ed, d.from) ? hit : null
+        this.invalidate()
         break
       }
       case 'link': {
@@ -2051,6 +2195,14 @@ export class CanvasController {
    * Either comes filled with Lorem ipsum and opens for editing with all of it selected, so typing replaces it.
    */
   private placeText(d: Extract<Drag, { kind: 'text' }>): void {
+    if (d.onPath !== undefined) {
+      const id = d.onPath ? putTextOnPath(ed, d.onPath) : null
+      if (!id) return ed.showToast(t('Click a shape or a line: the text will follow its outline'))
+      ed.emit('selection')
+      ed.setTool('move')
+      this.onEditText(id)
+      return
+    }
     const w = Math.round(Math.abs(d.x - d.wx))
     const h = Math.round(Math.abs(d.y - d.wy))
     const boxed = d.moved && w >= 4 && h >= 4
@@ -2116,6 +2268,8 @@ export class CanvasController {
       const p = this.local(e)
       const hit = this.pickAt(p.x, p.y, e.ctrlKey || e.metaKey)
       if (hit) ed.setSelection([hit])
+    } else if (d.kind === 'proto') {
+      if (d.target) connect(ed, d.from, d.target)
     } else if (d.kind === 'link') {
       // dropping the wire on a frame links it; dropping it on an already linked frame removes the link.
       // The left port takes materials, the right one points at the frames to work in.

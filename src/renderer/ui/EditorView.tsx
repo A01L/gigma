@@ -9,6 +9,7 @@ import { Icons } from './icons'
 import { LeftPanel } from './LeftPanel'
 import { RightPanel } from './RightPanel'
 import { handleKey, importFile, importPages, runAction, saveThumbnail } from './actions'
+import { Presenter } from './Presenter'
 import { Toolbar } from './Toolbar'
 import { ContextMenu } from './ContextMenu'
 import { useT } from './i18n'
@@ -196,6 +197,7 @@ export function EditorView({ onHome }: { onHome: () => void }) {
         {actionsOpen && <ActionsPalette onClose={() => setActionsOpen(false)} />}
         {guidesOpen && <GuidesPalette onClose={() => setGuidesOpen(false)} />}
         <PluginHost />
+        {ed.presenting && <Presenter />}
         {ed.toast && (
           <div className="toast">
             <span>{ed.toast}</span>
@@ -340,6 +342,8 @@ function TextEditor({ id, onDone }: { id: string; onDone: () => void }) {
   const fill = n.fills.find((f) => f.type === 'SOLID')
   const z = ed.camera.zoom
   const auto = (n.textAutoResize ?? 'WIDTH_AND_HEIGHT') === 'WIDTH_AND_HEIGHT'
+  const onPath = !!n.textPath
+  const box = onPath ? ed.visualBounds(id) : w
   const finish = () => {
     const v = ref.current?.value ?? ''
     if (!v.trim()) {
@@ -353,10 +357,14 @@ function TextEditor({ id, onDone }: { id: string; onDone: () => void }) {
   return (
     <textarea
       ref={ref}
-      className="text-editor"
+      className={'text-editor' + (onPath ? ' on-path' : '')}
       defaultValue={n.characters}
       spellCheck={false}
-      style={{
+      rows={onPath ? 1 : undefined}
+      style={
+        onPath
+          ? { left: box.x * z + ed.camera.x, top: (box.y + box.h) * z + ed.camera.y + 10, width: Math.max(240, Math.min(520, box.w * z)) }
+          : {
         left: w.x * z + ed.camera.x,
         top: w.y * z + ed.camera.y,
         width: (auto ? Math.max(w.w, 4) + s.fontSize : w.w) ,
@@ -370,7 +378,8 @@ function TextEditor({ id, onDone }: { id: string; onDone: () => void }) {
         textTransform: s.textCase === 'UPPER' ? 'uppercase' : s.textCase === 'LOWER' ? 'lowercase' : s.textCase === 'TITLE' ? 'capitalize' : undefined,
         color: fill && fill.type === 'SOLID' ? rgbaToCss(fill.color) : '#000',
         whiteSpace: auto ? 'pre' : 'pre-wrap'
-      }}
+      }
+      }
       onChange={(e) => {
         ed.updateNode(id, { characters: e.target.value, name: e.target.value.split('\n')[0].slice(0, 40) || 'Text' })
         ed.emit('doc')
@@ -378,7 +387,7 @@ function TextEditor({ id, onDone }: { id: string; onDone: () => void }) {
       onBlur={finish}
       onKeyDown={(e) => {
         e.stopPropagation()
-        if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
+        if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey || onPath))) {
           e.preventDefault()
           ref.current?.blur()
         }

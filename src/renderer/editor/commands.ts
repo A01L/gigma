@@ -5,6 +5,9 @@ import { hexToRgba, rgbaToHex } from '@shared/types'
 import { backend } from '../backend'
 import { editor as ed, parseVariant } from './editor'
 import { DEFAULT_TEXT_STYLE } from './text'
+import { putTextOnPath, releaseTextPath } from './text-path'
+import { cleanReaction, screenOf, screensOf, startScreen } from './proto'
+import { parsePath, segsBounds, segsToD, transformSegs } from './svgpath'
 import { exportPng, imageSize, renderToCanvas } from './render'
 import { unionRects } from './util'
 import { nodesToSvg, svgToNodes } from './svg'
@@ -198,11 +201,28 @@ function layoutPatch(a: Args): Partial<GNode> {
   for (const k of ['itemSpacing', 'primaryAxisAlignItems', 'counterAxisAlignItems', 'primaryAxisSizingMode', 'counterAxisSizingMode', 'counterAxisSpacing'] as const)
     if (a[k] !== undefined) (out as Args)[k] = a[k]
   if (a.layoutWrap !== undefined) out.layoutWrap = a.layoutWrap === 'WRAP' ? 'WRAP' : undefined
+  // minimum and maximum sizes: a number sets the limit, null removes it
+  for (const k of ['minWidth', 'maxWidth', 'minHeight', 'maxHeight'] as const) if (a[k] !== undefined) out[k] = typeof a[k] === 'number' && a[k] >= 0 ? a[k] : undefined
   if (a.padding !== undefined) {
     const [t, r, b, l] = Array.isArray(a.padding) ? a.padding : [a.padding, a.padding, a.padding, a.padding]
     Object.assign(out, { paddingTop: t, paddingRight: r, paddingBottom: b, paddingLeft: l })
   }
   return out
+}
+
+/** an SVG path given by an AI -> the path of a text: moved to 0,0 of its own box (the box is where the layer goes) */
+function textPathOf(d: string): { tp: NonNullable<GNode['textPath']>; x: number; y: number } {
+  let segs: ReturnType<typeof parsePath>
+  try {
+    segs = parsePath(String(d))
+  } catch {
+    segs = []
+  }
+  if (segs.length < 2) throw new Error('path is not valid SVG path data (e.g. "M0 80 C60 0 180 0 240 80")')
+  const b = segsBounds(segs)
+  const w = Math.max(b.w, 1)
+  const h = Math.max(b.h, 1)
+  return { tp: { d: segsToD(transformSegs(segs, [1, 0, 0, 1, -b.x, -b.y])), box: { w, h } }, x: b.x, y: b.y }
 }
 
 function strokes(a: Args) {
@@ -280,6 +300,18 @@ function created(n: GNode) {
   return out
 }
 
+/** the component properties of a main component or of an instance, as the AI reads them */
+function propsView(n: GNode): Record<string, unknown>[] | undefined {
+  const mainId = n.componentId ?? (n.isComponent || n.isComponentSet ? n.id : undefined)
+  const defs = ed.componentPropsOf(mainId)
+  if (!defs.length) return undefined
+  const main = n.isComponentSet ? ed.variantsOf(n.id)[0]?.id : mainId
+  return defs.map((d) => {
+    const def = main ? ed.propDefault(main, d) : undefined
+    return { id: d.id, name: d.name, type: d.type, ...(n.componentId ? { value: n.propValues?.[d.id] ?? def } : { default: def }) }
+  })
+}
+
 const mainOnly = () => {
   throw new Error('handled by the desktop app')
 }
@@ -325,7 +357,8 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
     const specs = specsFor(n)
     const mat = materialFor(n)
     const gl = guidelinesFor(n)
-    return specs.length || mat.length || gl.length ? { ...n, ...(specs.length && { specs }), ...(mat.length && { materialForSpecs: mat }), ...(gl.length && { guidelines: gl }) } : n
+    const props = propsView(n)
+    return specs.length || mat.length || gl.length || props ? { ...n, ...(specs.length && { specs }), ...(mat.length && { materialForSpecs: mat }), ...(gl.length && { guidelines: gl }), ...(props && { componentProperties: props }) } : n
   },
   list_guidelines: () =>
     [...guides.values()].map((g) => ({
@@ -478,17 +511,20 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
         })
       )
     ),
-  create_text: (a) =>
-    created(
-      ed.act(() =>
-        ed.addNode({
+  create_text: (a) => {
+    // a text on a path: the path is given in the coordinates x / y are in, and the layer takes the box of the path
+    const onPath = a.path ? textPathOf(a.path) : null
+    return created(
+      ed.act(() => {
+        const n = ed.addNode({
           type: 'TEXT',
           name: a.name ?? String(a.text).slice(0, 40),
           characters: a.text,
-          x: a.x,
-          y: a.y,
+          x: a.x + (onPath?.x ?? 0),
+          y: a.y + (onPath?.y ?? 0),
           width: a.width ?? 100,
-          textAutoResize: a.width ? 'HEIGHT' : 'WIDTH_AND_HEIGHT',
+          textAutoResize: onPath ? 'NONE' : a.width ? 'HEIGHT' : 'WIDTH_AND_HEIGHT',
+          ...(onPath && { textPath: { ...onPath.tp, ...(a.pathStart ? { start: Math.min(1, Math.max(0, a.pathStart)) } : {}), ...(a.pathFlip ? { flip: true } : {}) } }),
           textStyle: {
             fontFamily: a.fontFamily ?? 'Inter',
             fontSize: a.fontSize ?? 16,
@@ -500,8 +536,25 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
           fills: solid(a.color ?? '#000000'),
           parentId: checkParent(a.parentId)
         })
-      )
-    ),
+        if (onPath) ed.updateNode(n.id, { width: onPath.tp.box.w, height: onPath.tp.box.h })
+        return n
+      })
+    )
+  },
+  text_on_path: (a) => {
+    if (a.release) {
+      const n = requireNode(a.textId)
+      if (!n.textPath) throw new Error('textId is not a text on a path')
+      const v = releaseTextPath(ed, n.id)
+      return { text: created(requireNode(n.id)), path: v ? created(requireNode(v)) : null }
+    }
+    const shape = requireNode(a.shapeId)
+    if (a.textId && requireNode(a.textId).type !== 'TEXT') throw new Error('textId is not a text layer')
+    const id = putTextOnPath(ed, shape.id, a.textId ?? null, a.text ?? 'Text on a path')
+    if (!id) throw new Error('shapeId must be a vector path, a line, an ellipse or a rectangle that is not part of an instance')
+    if (a.textId && a.text !== undefined) ed.act(() => ed.updateNode(id, { characters: a.text }))
+    return created(requireNode(id))
+  },
   create_svg: async (a) => {
     const parentId = checkParent(a.parentId)
     const nodes = await svgToNodes(a.svg, { name: a.name, width: a.width })
@@ -554,9 +607,9 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
       for (const k of ['name', 'x', 'y', 'width', 'height', 'cornerRadius', 'opacity', 'visible', 'locked'] as const)
         if (a[k] !== undefined) (patch as Args)[k] = a[k]
       if (a.text !== undefined) patch.characters = a.text
-      if (a.width !== undefined && n.type === 'TEXT') patch.textAutoResize = 'HEIGHT'
+      if (a.width !== undefined && n.type === 'TEXT' && !n.textPath) patch.textAutoResize = 'HEIGHT'
       // an explicit height makes a text box fixed-size (needed for truncation / vertical align)
-      if (a.height !== undefined && n.type === 'TEXT') patch.textAutoResize = 'NONE'
+      if (a.height !== undefined && n.type === 'TEXT' && !n.textPath) patch.textAutoResize = 'NONE'
       if (a.fontSize || a.fontWeight || a.fontFamily || a.align)
         patch.textStyle = {
           ...n.textStyle!,
@@ -626,7 +679,10 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
       if (a.flipX !== undefined) patch.flipX = a.flipX || undefined
       if (a.flipY !== undefined) patch.flipY = a.flipY || undefined
       if (a.constrainProportions !== undefined) patch.constrainProportions = a.constrainProportions || undefined
-      if (a.textAutoResize !== undefined && n.type === 'TEXT') patch.textAutoResize = a.textAutoResize
+      if (a.textAutoResize !== undefined && n.type === 'TEXT' && !n.textPath) patch.textAutoResize = a.textAutoResize
+      // a text on a path: where it starts (0..1 of the length of the path) and the side of the line it stands on
+      if (n.textPath && (a.pathStart !== undefined || a.pathFlip !== undefined))
+        patch.textPath = { ...n.textPath, ...(a.pathStart !== undefined && { start: Math.min(1, Math.max(0, a.pathStart)) || undefined }), ...(a.pathFlip !== undefined && { flip: a.pathFlip || undefined }) }
       if (n.type === 'TEXT' && (a.lineHeight !== undefined || a.letterSpacing !== undefined))
         patch.textStyle = {
           ...(patch.textStyle ?? n.textStyle!),
@@ -653,6 +709,18 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
       if (a.layoutAlign !== undefined) patch.layoutAlign = a.layoutAlign === 'STRETCH' ? 'STRETCH' : undefined
       if (a.layoutPositioning !== undefined) patch.layoutPositioning = a.layoutPositioning === 'ABSOLUTE' ? 'ABSOLUTE' : undefined
       if (a.blendMode !== undefined) patch.blendMode = a.blendMode === 'NORMAL' ? undefined : a.blendMode
+      // prototype interactions: the whole list is replaced (an empty list removes them)
+      if (Array.isArray(a.reactions)) {
+        if (a.reactions.length && !screenOf(ed, n.id)) throw new Error('only a frame on the page (a screen) or a layer inside one can have interactions')
+        const list = (a.reactions as Args[]).map((r) => {
+          if ((r.action ?? 'NAVIGATE') === 'NAVIGATE') {
+            const d = requireNode(r.destinationId)
+            if (screenOf(ed, d.id) !== d.id) throw new Error(`destinationId ${r.destinationId} is not a screen: it must be a frame placed on the page (or directly in a section)`)
+          }
+          return cleanReaction(r)
+        })
+        patch.reactions = list.length ? list : undefined
+      }
       if (a.constraints) patch.constraints = { horizontal: a.constraints.horizontal ?? n.constraints?.horizontal ?? 'MIN', vertical: a.constraints.vertical ?? n.constraints?.vertical ?? 'MIN' }
       // linking a style also gives the layer the look of that style
       if (a.fillStyleId !== undefined) {
@@ -853,6 +921,45 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
     ed.swapInstance(inst.id, hit.id)
     return { ...created(ed.nodes.get(inst.id)!), properties: hit.props }
   },
+  add_component_property: (a) => {
+    const main = requireNode(a.componentId)
+    if (!main.isComponent && !main.isComponentSet) throw new Error('componentId is not a main component or a component set')
+    const mainId = main.isComponentSet ? ed.variantsOf(main.id)[0]?.id : main.id
+    if (!mainId) throw new Error('the component set has no variants')
+    const layers: string[] = Array.isArray(a.layerIds) ? a.layerIds : []
+    for (const id of layers) {
+      const l = requireNode(id)
+      if (!ed.mainComponentOf(l.parentId)) throw new Error(`Layer ${id} is not inside a main component`)
+      if (ed.propsOwner(ed.mainComponentOf(l.parentId)!.id)?.id !== ed.propsOwner(mainId)?.id) throw new Error(`Layer ${id} belongs to another component`)
+      if (a.type === 'TEXT' && l.type !== 'TEXT') throw new Error(`Layer ${id} is not a text: a TEXT property drives text layers`)
+      if (a.type === 'INSTANCE_SWAP' && !l.componentId) throw new Error(`Layer ${id} is not a nested instance: an INSTANCE_SWAP property drives instances placed inside the component`)
+    }
+    const id = ed.addComponentProp(mainId, a.type, a.name, layers)
+    if (!id) throw new Error('could not add the property')
+    return { id, componentProperties: propsView(ed.nodes.get(mainId)!) }
+  },
+  set_instance_properties: (a) => {
+    const inst = requireNode(a.instanceId)
+    if (!inst.componentId) throw new Error('instanceId is not an instance')
+    const defs = ed.componentPropsOf(inst.componentId)
+    ed.act(() => {
+      for (const [key, raw] of Object.entries(a.properties as Record<string, unknown>)) {
+        const d = defs.find((x) => x.id === key) ?? defs.find((x) => x.name === key) ?? defs.find((x) => x.name.toLowerCase() === key.toLowerCase())
+        if (!d) throw new Error(`no property "${key}"; available: ${defs.map((x) => `${x.name} (${x.type})`).join(', ') || 'none'}`)
+        let v: boolean | string | undefined
+        if (raw === null) v = undefined
+        else if (d.type === 'BOOLEAN') v = raw === true || raw === 'true'
+        else if (d.type === 'TEXT') v = String(raw)
+        else {
+          const c = requireNode(String(raw))
+          if (!c.isComponent) throw new Error(`"${key}" needs the id of a main component`)
+          v = c.id
+        }
+        ed.setInstanceProp(inst.id, d.id, v)
+      }
+    })
+    return { ...created(ed.nodes.get(inst.id)!), componentProperties: propsView(ed.nodes.get(inst.id)!) }
+  },
   list_styles: () => ({
     colors: (ed.meta.colorStyles ?? []).map((s) => ({ id: s.id, name: s.name, color: rgbaToHex(s.color, true) })),
     texts: (ed.meta.textStyles ?? []).map((s) => ({ id: s.id, name: s.name, ...s.style }))
@@ -900,7 +1007,8 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
     if (!main.isComponent) throw new Error('componentId is not a main component (use create_component first)')
     const parentId = checkParent(a.parentId)
     const n = ed.act(() => ed.createInstance(main.id, parentId, a.x, a.y))
-    return { ...created(ed.nodes.get(n.id)!), layers: ed.descendants(n.id).map((id) => ({ id, name: ed.nodes.get(id)!.name, type: ed.nodes.get(id)!.type })) }
+    const props = propsView(ed.nodes.get(n.id)!)
+    return { ...created(ed.nodes.get(n.id)!), layers: ed.descendants(n.id).map((id) => ({ id, name: ed.nodes.get(id)!.name, type: ed.nodes.get(id)!.type })), ...(props && { componentProperties: props }) }
   },
   detach_instance: (a) => {
     a.ids.forEach(requireNode)
@@ -963,8 +1071,39 @@ const handlers: Record<CommandName, (a: Args) => unknown | Promise<unknown>> = {
     const patch: Record<string, unknown> = {}
     if (a.name) patch.name = a.name
     if (a.background) patch.background = hexToRgba(a.background)
+    if (a.prototypeStartId !== undefined) {
+      if (a.prototypeStartId && screenOf(ed, requireNode(a.prototypeStartId).id) !== a.prototypeStartId) throw new Error('prototypeStartId is not a screen: it must be a frame placed on the page (or directly in a section)')
+      patch.prototypeStartId = a.prototypeStartId || undefined
+    }
     ed.updatePage(id, patch)
     return { id, ...ed.pages.get(id) }
+  },
+  get_prototype: () => ({
+    startId: startScreen(ed),
+    screens: screensOf(ed).map((id) => {
+      const f = ed.nodes.get(id)!
+      return {
+        id,
+        name: f.name,
+        interactions: [id, ...ed.descendants(id)].flatMap((nid) => {
+          const n = ed.nodes.get(nid)!
+          return (n.reactions ?? []).map((r) => ({ layerId: nid, layer: n.name, ...r, id: undefined, ...(r.destinationId && { destination: ed.nodes.get(r.destinationId)?.name ?? null }) }))
+        })
+      }
+    })
+  }),
+  present: (a) => {
+    if (a.stop) {
+      ed.presenting = null
+      ed.emit('ui')
+      return { presenting: null }
+    }
+    const first = a.frameId ? screenOf(ed, requireNode(a.frameId).id) : startScreen(ed)
+    if (!first) throw new Error('the page has no frames to present')
+    ed.closeOpenEdits()
+    ed.presenting = first
+    ed.emit('ui')
+    return { presenting: first, note: 'The presentation is open in the tab of this document. Esc closes it.' }
   },
   delete_page: (a) => {
     if (!ed.pages.has(a.pageId)) throw new Error('page not found')

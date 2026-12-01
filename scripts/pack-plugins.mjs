@@ -1,10 +1,13 @@
 // Packs plugin folders into .gplug packages.
-// Usage: node scripts/pack-plugins.mjs <folder> [output folder]
+// Usage: node scripts/pack-plugins.mjs <folder> [output folder] [--catalog <base download url>]
 //   <folder> is either one plugin (it has manifest.json) or a folder of plugin folders.
 //   Packages are written next to the plugin folders unless an output folder is given.
+//   --catalog prints the entries for plugins/catalog.json (id, version, SHA-256, size…): the package is expected at
+//   <base download url>/<id>.gplug, e.g. the assets of a GitHub release.
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { crc32, deflateRawSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
 
 /** minimal zip writer (deflate), same layout as src/main/zip.ts */
 function zip(entries) {
@@ -51,6 +54,10 @@ function zip(entries) {
   return Buffer.concat([...parts, dir, end])
 }
 
+const catalogAt = process.argv.indexOf('--catalog')
+const catalogBase = catalogAt > 0 ? (process.argv[catalogAt + 1] ?? '').replace(/\/+$/, '') : null
+if (catalogAt > 0) process.argv.splice(catalogAt, 2)
+const catalogEntries = []
 const src = process.argv[2]
 if (!src || !existsSync(src)) {
   console.error('Usage: node scripts/pack-plugins.mjs <plugin folder | folder of plugins> [output folder]')
@@ -75,6 +82,29 @@ for (const dir of folders) {
   walk(dir, '')
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
   const file = join(out, manifest.id + '.gplug')
-  writeFileSync(file, zip(entries))
+  const bytes = zip(entries)
+  writeFileSync(file, bytes)
   console.log(`${file}  (${entries.length} files, ${manifest.name} ${manifest.version})`)
+  if (catalogBase !== null) {
+    // a small icon travels inside the catalogue itself, so showing the list asks no other server for anything
+    let icon
+    const iconFile = manifest.icon ? join(dir, manifest.icon) : null
+    if (iconFile && existsSync(iconFile) && statSync(iconFile).size <= 40_000) {
+      const mime = /\.svg$/i.test(iconFile) ? 'image/svg+xml' : /\.png$/i.test(iconFile) ? 'image/png' : /\.jpe?g$/i.test(iconFile) ? 'image/jpeg' : /\.webp$/i.test(iconFile) ? 'image/webp' : null
+      if (mime) icon = `data:${mime};base64,${readFileSync(iconFile).toString('base64')}`
+    }
+    catalogEntries.push({
+      id: manifest.id,
+      name: manifest.name,
+      version: manifest.version,
+      description: manifest.description ?? '',
+      author: manifest.author ?? '',
+      ...(icon && { icon }),
+      download: `${catalogBase}/${manifest.id}.gplug`,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      size: bytes.length,
+      permissions: manifest.permissions ?? []
+    })
+  }
 }
+if (catalogBase !== null) console.log('\nEntries for plugins/catalog.json:\n' + JSON.stringify(catalogEntries, null, 2))

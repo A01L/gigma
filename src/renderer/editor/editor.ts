@@ -1,13 +1,14 @@
 // Editor core: in-memory document, selection, camera, undo/redo, spatial index,
 // and batched incremental persistence to the .gigma file.
 import RBush from 'rbush'
-import type { Constraint, DocMeta, DocSnapshot, GNode, Page, Paint, RGBA } from '@shared/types'
+import type { ComponentProp, Constraint, DocMeta, DocSnapshot, GNode, Page, Paint, RGBA } from '@shared/types'
 import { DEFAULT_PAGE_BG } from '@shared/types'
+import { remapRefs } from '@shared/refs'
 import { backend } from '../backend'
 import { keyBetween, rectsIntersect, uid, unionRects, type Rect } from './util'
 import { shapePath } from './shapes'
 import { DEFAULT_TEXT_STYLE, fitText } from './text'
-import { computeLayout, inFlow, isAutoLayout } from './autolayout'
+import { clampSize, computeLayout, hasLimits, inFlow, isAutoLayout } from './autolayout'
 import { GUIDE_CARD_W, GUIDE_DOT, guideCardHeight, guideStore } from './guide-render'
 
 export type Tool =
@@ -26,6 +27,8 @@ export type Tool =
   | 'pen'
   | 'pencil'
   | 'text'
+  /** click a shape or a line: a text is put on its outline */
+  | 'textpath'
   | 'spec'
   /** place a guideline from the library (see pendingGuide) */
   | 'guide'
@@ -49,11 +52,18 @@ export const variantName = (props: Record<string, string>): string =>
     .join(', ')
 
 /** properties an instance layer may differ in from the main component (Figma's overrides) */
-const OVERRIDABLE = ['characters', 'fills', 'strokes', 'effects', 'opacity', 'visible', 'textStyle', 'blendMode'] as const
+const OVERRIDABLE = ['characters', 'fills', 'strokes', 'effects', 'opacity', 'visible', 'textStyle', 'blendMode', 'reactions'] as const
 /** never copied from the main component */
-const INSTANCE_OWN = new Set<string>(['id', 'parentId', 'pageId', 'isComponent', 'componentId', 'sourceId', 'overrides'])
+const INSTANCE_OWN = new Set<string>(['id', 'parentId', 'pageId', 'isComponent', 'componentId', 'sourceId', 'overrides', 'componentProps', 'propRefs', 'propValues', 'swapId', 'figmaKey'])
+/** what a layer of an instance never takes from the main component: it is not a component itself */
+function instanceLayer<T extends Partial<GNode>>(n: T): T {
+  for (const k of ['isComponent', 'componentId', 'overrides', 'componentProps', 'propRefs', 'propValues', 'swapId', 'figmaKey'] as const) delete n[k]
+  return n
+}
 /** the instance itself keeps its own place on the canvas */
 const ROOT_OWN = new Set<string>(['x', 'y', 'order', 'name', 'rotation', 'flipX', 'flipY', 'locked', 'layoutGrow', 'layoutAlign', 'layoutPositioning', 'isMask'])
+/** a nested instance swapped for another component keeps its place in the layout; the rest comes from that component */
+const SLOT_OWN = new Set<string>([...ROOT_OWN, 'visible', 'opacity', 'blendMode', 'constraints', 'reactions'])
 
 interface IndexItem {
   minX: number
@@ -83,6 +93,7 @@ interface HistoryEntry {
 }
 
 const clone = <T>(v: T): T => structuredClone(v)
+const LIMIT_KEYS = ['width', 'height', 'minWidth', 'maxWidth', 'minHeight', 'maxHeight'] as const
 
 export class Editor {
   meta!: DocMeta
@@ -97,6 +108,10 @@ export class Editor {
   editingTextId: string | null = null
   leftOpen = true
   rightOpen = true
+  /** the tab of the right panel; on "prototype" the canvas shows the connections between screens */
+  panelTab: 'design' | 'prototype' = 'design'
+  /** the screen a presentation is showing right now (null = no presentation) */
+  presenting: string | null = null
   toast: string | null = null
   toastAction: { label: string; run: () => void } | null = null
 
@@ -511,7 +526,7 @@ export class Editor {
   /** Add an instance of a main component (its layers are filled in when the transaction commits). */
   createInstance(mainId: string, parentId: string | null, x: number, y: number, order?: string): GNode {
     const main = this.nodes.get(mainId)!
-    const { isComponent: _c, overrides: _o, sourceId: _s, ...rest } = clone(main)
+    const { sourceId: _s, ...rest } = instanceLayer(clone(main))
     return this.addNode({ ...rest, id: uid(), parentId, pageId: this.currentPageId, order: order ?? this.orderKeyAtTop(parentId), x, y, componentId: mainId })
   }
   /** Turn instances into plain frames. */
@@ -520,7 +535,7 @@ export class Editor {
       for (const id of ids) {
         const inst = this.instanceOf(id)
         if (!inst) continue
-        for (const d of [inst.id, ...this.descendants(inst.id)]) this.updateNode(d, { componentId: undefined, sourceId: undefined, overrides: undefined })
+        for (const d of [inst.id, ...this.descendants(inst.id)]) this.updateNode(d, { componentId: undefined, sourceId: undefined, overrides: undefined, propValues: undefined, swapId: undefined })
       }
     })
   }
@@ -563,6 +578,8 @@ export class Editor {
           width: main.width + pad * 2,
           height: main.height + pad * 2,
           isComponentSet: true,
+          // the properties belong to the whole set, as in Figma
+          componentProps: main.componentProps,
           clipsContent: false,
           cornerRadius: 5,
           // the set grows by itself as variants are added
@@ -575,7 +592,7 @@ export class Editor {
           primaryAxisSizingMode: 'AUTO',
           counterAxisSizingMode: 'AUTO'
         })
-        this.updateNode(mainId, { parentId: set.id, x: pad, y: pad, order: keyBetween(null, null), name: 'Property 1=Default', layoutGrow: undefined, layoutAlign: undefined, layoutPositioning: undefined })
+        this.updateNode(mainId, { parentId: set.id, x: pad, y: pad, order: keyBetween(null, null), name: 'Property 1=Default', layoutGrow: undefined, layoutAlign: undefined, layoutPositioning: undefined, componentProps: undefined })
       }
       const variants = this.variantsOf(set.id)
       const props = { ...parseVariant(this.nodes.get(mainId)!.name) }
@@ -641,6 +658,7 @@ export class Editor {
         this.skipOverrides.add(d)
         if (this.nodes.get(d)!.overrides) this.updateNode(d, { overrides: undefined })
       }
+      if (inst.propValues) this.updateNode(instId, { propValues: undefined })
       this.noConstraints = true
       try {
         this.syncInstance(instId)
@@ -663,11 +681,32 @@ export class Editor {
       mark(id, dirty)
       mark(b?.parentId, dirty)
       if (!n) continue
-      // a new or re-linked instance needs its layers
-      if (n.componentId && (!b || b.componentId !== n.componentId)) fresh.add(id)
+      // a new or re-linked instance needs its layers; so does one whose properties were set
+      if (n.componentId && (!b || b.componentId !== n.componentId || JSON.stringify(b.propValues) !== JSON.stringify(n.propValues))) fresh.add(id)
+      // the properties of a component set are shared by its variants
+      if (n.isComponentSet && b && JSON.stringify(b.componentProps) !== JSON.stringify(n.componentProps)) for (const v of this.variantsOf(n.id)) dirty.add(v.id)
       // edits made on an instance become overrides
       if (b && !this.skipOverrides.has(id) && (n.sourceId || n.componentId) && n.sourceId === b.sourceId && n.componentId === b.componentId) {
-        const changed = OVERRIDABLE.filter((k) => !n.overrides?.includes(k) && JSON.stringify(n[k]) !== JSON.stringify(b[k]))
+        let changed = OVERRIDABLE.filter((k) => !n.overrides?.includes(k) && JSON.stringify(n[k]) !== JSON.stringify(b[k]))
+        // a layer driven by a property: showing, hiding or retyping it on the instance sets that property (as in Figma)
+        const src = n.sourceId ? this.nodes.get(n.sourceId) : undefined
+        const inst = src?.propRefs && !n.componentId ? this.instanceOf(n.parentId) : null
+        if (src?.propRefs && inst?.componentId) {
+          const defs = this.componentPropsOf(inst.componentId)
+          const values = { ...(this.nodes.get(inst.id)!.propValues ?? {}) }
+          let set = false
+          for (const [key, type] of [['visible', 'BOOLEAN'], ['characters', 'TEXT']] as const) {
+            const pid = src.propRefs[key]
+            if (!pid || JSON.stringify(n[key]) === JSON.stringify(b[key]) || !defs.some((d) => d.id === pid && d.type === type)) continue
+            values[pid] = n[key] as boolean | string
+            changed = changed.filter((k) => k !== key)
+            set = true
+          }
+          if (set) {
+            this.updateNode(inst.id, { propValues: values })
+            fresh.add(inst.id)
+          }
+        }
         if (changed.length) this.updateNode(id, { overrides: [...(n.overrides ?? []), ...changed] })
       }
     }
@@ -688,8 +727,18 @@ export class Editor {
     for (const id of fresh) any = this.syncInstance(id) || any
     for (let round = 0; round < 6 && dirty.size; round++) {
       const next = new Set<string>()
-      for (const n of [...this.nodes.values()]) {
-        if (!n.componentId || !dirty.has(n.componentId) || !this.nodes.has(n.id)) continue
+      const todo = new Set<string>()
+      for (const n of this.nodes.values()) {
+        if (n.componentId && dirty.has(n.componentId)) todo.add(n.id)
+        // a nested instance swapped for a component that changed: the instance around it shows the change too
+        else if (n.swapId && dirty.has(n.swapId)) {
+          const inst = this.instanceOf(n.parentId)
+          if (inst) todo.add(inst.id)
+        }
+      }
+      for (const id of todo) {
+        const n = this.nodes.get(id)
+        if (!n) continue
         if (this.syncInstance(n.id)) {
           any = true
           // an instance that lives inside another main component changes that component too
@@ -707,7 +756,11 @@ export class Editor {
     const main = inst?.componentId ? this.nodes.get(inst.componentId) : undefined
     if (!inst || !main || !main.isComponent || this.isAncestor(main.id, instId)) return false
     let changed = false
-    const copyProps = (t: GNode, src: GNode, root: boolean) => {
+    // the values this instance gives to the properties of its component (a property without a value follows the main component)
+    const defs = this.componentPropsOf(main.id)
+    const values = inst.propValues ?? {}
+    const valueOf = (pid: string | undefined, type: ComponentProp['type']): boolean | string | undefined => (pid && defs.some((d) => d.id === pid && d.type === type) ? values[pid] : undefined)
+    const copyProps = (t: GNode, src: GNode, root: boolean, refs?: GNode['propRefs']) => {
       const patch: Record<string, unknown> = {}
       for (const k of new Set([...Object.keys(src), ...Object.keys(t)]) as Set<keyof GNode>) {
         if (INSTANCE_OWN.has(k) || t.overrides?.includes(k)) continue
@@ -716,44 +769,199 @@ export class Editor {
       }
       // a nested instance is mirrored as plain layers: its own main keeps the original in step
       if (!root && t.componentId) patch.componentId = undefined
+      // properties win over what the main component shows and over an older override of the same thing
+      const vis = valueOf(refs?.visible, 'BOOLEAN')
+      if (typeof vis === 'boolean') {
+        if (t.visible !== vis) patch.visible = vis
+        else delete patch.visible
+      }
+      const txt = valueOf(refs?.characters, 'TEXT')
+      if (typeof txt === 'string' && t.type === 'TEXT') {
+        if (t.characters !== txt) patch.characters = txt
+        else delete patch.characters
+      }
       if (Object.keys(patch).length) {
         this.updateNode(t.id, patch as Partial<GNode>)
         changed = true
       }
     }
     copyProps(inst, main, true)
+    // layers already in the instance, by the layer they mirror. Inside a swapped nested instance the layers mirror
+    // another component, which may be shown in several places of one instance: those are found within their slot
     const mirror = new Map<string, GNode>()
     for (const d of this.descendants(instId)) {
       const n = this.nodes.get(d)!
-      if (n.sourceId) mirror.set(n.sourceId, n)
+      if (!n.sourceId) continue
+      let scope = ''
+      for (let a = n.parentId ? this.nodes.get(n.parentId) : undefined; a && a.id !== instId; a = a.parentId ? this.nodes.get(a.parentId) : undefined)
+        if (a.swapId) {
+          scope = a.id + '/'
+          break
+        }
+      mirror.set(scope + n.sourceId, n)
     }
     const seen = new Set<string>()
-    const walk = (srcParent: string, dstParent: string) => {
-      for (const c of this.children(srcParent, main.pageId)) {
-        const src = this.nodes.get(c)!
-        let t = mirror.get(c)
+    const hostMain = this.mainComponentOf(instId)
+    const walk = (srcParent: string, srcPage: string, dstParent: string, scope: string, plain: boolean) => {
+      for (const c of this.children(srcParent, srcPage)) {
+        const real = this.nodes.get(c)!
+        // an instance swap property: this nested instance shows another component
+        let swap: GNode | undefined
+        if (!plain && real.componentId) {
+          const want = valueOf(real.propRefs?.swap, 'INSTANCE_SWAP')
+          const y = typeof want === 'string' && want !== real.componentId ? this.nodes.get(want) : undefined
+          if (y?.isComponent && y.id !== main.id && !this.isAncestor(y.id, instId) && !(hostMain && this.componentUses(y.id, hostMain.id))) swap = y
+        }
+        let src = real
+        if (swap) {
+          // its place in the layout stays, everything else comes from the other component
+          const mix = clone(swap) as unknown as Record<string, unknown>
+          for (const k of SLOT_OWN) mix[k] = clone((real as unknown as Record<string, unknown>)[k])
+          src = mix as unknown as GNode
+        }
+        let t = mirror.get(scope + c)
         if (!t) {
-          const { isComponent: _c, componentId: _i, overrides: _o, ...rest } = clone(src)
-          t = this.addNode({ ...rest, id: uid(), parentId: dstParent, pageId: inst.pageId, sourceId: c })
+          const { sourceId: _s, ...rest } = instanceLayer(clone(src))
+          t = this.addNode({ ...rest, id: uid(), parentId: dstParent, pageId: inst.pageId, order: real.order, sourceId: c, swapId: swap?.id })
           changed = true
+          // a new layer starts with the value of its property, not with what the main component shows
+          copyProps(t, src, false, plain ? undefined : real.propRefs)
         } else {
-          if (t.parentId !== dstParent || t.order !== src.order || t.pageId !== inst.pageId) {
-            this.updateNode(t.id, { parentId: dstParent, order: src.order, pageId: inst.pageId })
+          if (t.parentId !== dstParent || t.order !== real.order || t.pageId !== inst.pageId) {
+            this.updateNode(t.id, { parentId: dstParent, order: real.order, pageId: inst.pageId })
             changed = true
           }
-          copyProps(t, src, false)
+          if (t.swapId !== swap?.id) {
+            this.updateNode(t.id, { swapId: swap?.id })
+            changed = true
+          }
+          copyProps(t, src, false, plain ? undefined : real.propRefs)
         }
         seen.add(t.id)
-        walk(c, t.id)
+        if (swap) walk(swap.id, swap.pageId, t.id, t.id + '/', true)
+        else walk(c, srcPage, t.id, scope, plain)
       }
     }
-    walk(main.id, instId)
+    walk(main.id, main.pageId, instId, '', false)
     for (const n of mirror.values())
       if (!seen.has(n.id) && this.nodes.has(n.id)) {
         this.deleteNode(n.id)
         changed = true
       }
     return changed
+  }
+
+  /** does the component `id` show the component `other` somewhere inside (as an instance or through a swap), at any depth */
+  private componentUses(id: string, other: string): boolean {
+    const seen = new Set<string>()
+    const todo = [id]
+    while (todo.length) {
+      const c = todo.pop()!
+      if (c === other) return true
+      if (seen.has(c) || !this.nodes.has(c)) continue
+      seen.add(c)
+      for (const d of this.descendants(c)) {
+        const n = this.nodes.get(d)!
+        if (n.componentId) todo.push(n.componentId)
+        if (n.swapId) todo.push(n.swapId)
+      }
+    }
+    return false
+  }
+
+  // ---------------- component properties ----------------
+  /** where the properties of a main component are kept: its component set when it is a variant, else the component itself */
+  propsOwner(mainId: string | null | undefined): GNode | null {
+    const main = mainId ? this.nodes.get(mainId) : undefined
+    if (main?.isComponentSet) return main
+    if (!main?.isComponent) return null
+    return this.componentSetOf(main.id) ?? main
+  }
+  componentPropsOf(mainId: string | null | undefined): ComponentProp[] {
+    return this.propsOwner(mainId)?.componentProps ?? []
+  }
+  /** the main components a property belongs to: every variant of the set, or the one component */
+  private mainsOf(owner: GNode): string[] {
+    return owner.isComponentSet ? this.variantsOf(owner.id).map((v) => v.id) : [owner.id]
+  }
+  /** the layers of a main component that a property drives */
+  propLayers(mainId: string, propId: string): GNode[] {
+    return this.descendants(mainId)
+      .map((id) => this.nodes.get(id)!)
+      .filter((n) => n.propRefs && Object.values(n.propRefs).includes(propId))
+  }
+  /** what a property is when an instance does not set it: what the main component itself shows */
+  propDefault(mainId: string, prop: ComponentProp): boolean | string | undefined {
+    const n = this.propLayers(mainId, prop.id)[0]
+    if (!n) return prop.type === 'BOOLEAN' ? true : undefined
+    return prop.type === 'BOOLEAN' ? n.visible : prop.type === 'TEXT' ? (n.characters ?? '') : n.componentId
+  }
+  /**
+   * Add a property to a main component (to its set when it is a variant). `layerIds` are layers of the component the
+   * property drives from the start: their visibility (BOOLEAN), their text (TEXT) or the component a nested instance shows.
+   */
+  addComponentProp(mainId: string, type: ComponentProp['type'], name?: string, layerIds: string[] = []): string | null {
+    const owner = this.propsOwner(mainId)
+    if (!owner) return null
+    const defs = owner.componentProps ?? []
+    const base = name?.trim() || (type === 'BOOLEAN' ? 'Show' : type === 'TEXT' ? 'Text' : 'Swap')
+    let label = base
+    for (let i = 2; defs.some((d) => d.name === label); i++) label = `${base} ${i}`
+    const id = uid()
+    this.act(() => {
+      this.updateNode(owner.id, { componentProps: [...defs, { id, name: label, type }] })
+      for (const l of layerIds) this.bindProp(l, type === 'BOOLEAN' ? 'visible' : type === 'TEXT' ? 'characters' : 'swap', id)
+    })
+    return id
+  }
+  renameComponentProp(mainId: string, propId: string, name: string): void {
+    const owner = this.propsOwner(mainId)
+    const label = name.trim()
+    if (!owner || !label || (owner.componentProps ?? []).some((d) => d.name === label)) return
+    this.act(() => this.updateNode(owner.id, { componentProps: (owner.componentProps ?? []).map((d) => (d.id === propId ? { ...d, name: label } : d)) }))
+  }
+  /** Delete a property: the layers it drove stay as the main component shows them. */
+  deleteComponentProp(mainId: string, propId: string): void {
+    const owner = this.propsOwner(mainId)
+    if (!owner) return
+    this.act(() => {
+      for (const m of this.mainsOf(owner))
+        for (const n of this.propLayers(m, propId)) {
+          const refs = Object.fromEntries(Object.entries(n.propRefs!).filter(([, v]) => v !== propId))
+          this.updateNode(n.id, { propRefs: Object.keys(refs).length ? refs : undefined })
+        }
+      this.updateNode(owner.id, { componentProps: (owner.componentProps ?? []).filter((d) => d.id !== propId) })
+    })
+  }
+  /** Let a property drive a layer of a main component (propId undefined = the layer is its own again). */
+  bindProp(layerId: string, key: 'visible' | 'characters' | 'swap', propId: string | undefined): boolean {
+    const n = this.nodes.get(layerId)
+    const main = n ? this.mainComponentOf(n.parentId) : null
+    if (!n || !main) return false
+    if (propId) {
+      const def = this.componentPropsOf(main.id).find((d) => d.id === propId)
+      const want = key === 'visible' ? 'BOOLEAN' : key === 'characters' ? 'TEXT' : 'INSTANCE_SWAP'
+      if (!def || def.type !== want) return false
+      if (key === 'characters' && n.type !== 'TEXT') return false
+      if (key === 'swap' && !n.componentId) return false
+    }
+    const refs = { ...(n.propRefs ?? {}), [key]: propId }
+    if (!propId) delete refs[key]
+    this.act(() => this.updateNode(layerId, { propRefs: Object.keys(refs).length ? refs : undefined }))
+    return true
+  }
+  /** Set a property on an instance (value undefined = follow the main component again). */
+  setInstanceProp(instId: string, propId: string, value: boolean | string | undefined): void {
+    const inst = this.nodes.get(instId)
+    if (!inst?.componentId) return
+    const values = { ...(inst.propValues ?? {}) }
+    if (value === undefined) delete values[propId]
+    else values[propId] = value
+    this.act(() => this.updateNode(instId, { propValues: Object.keys(values).length ? values : undefined }))
+  }
+  /** every main component of the document, for an instance swap */
+  mainComponents(): GNode[] {
+    return [...this.nodes.values()].filter((n) => n.isComponent)
   }
 
   private runAutoLayout(tx: HistoryEntry, intent = true): void {
@@ -774,8 +982,10 @@ export class Editor {
       addChain(b?.parentId)
       // the checks below read the user's intent; they are skipped when re-running after a component sync
       if (!n || !b || !intent) continue
-      const dw = Math.abs(n.width - b.width) > 0.01
-      const dh = Math.abs(n.height - b.height) > 0.01
+      // a size that changed because a minimum or a maximum was set is not a resize by hand
+      const limited = LIMIT_KEYS.slice(2).some((k) => n[k] !== b[k])
+      const dw = !limited && Math.abs(n.width - b.width) > 0.01
+      const dh = !limited && Math.abs(n.height - b.height) > 0.01
       const p = n.parentId ? this.nodes.get(n.parentId) : undefined
       if (isAutoLayout(p) && inFlow(n)) {
         const horiz = p.layoutMode === 'HORIZONTAL'
@@ -1252,6 +1462,12 @@ export class Editor {
     const oldX = n.x
     const oldY = n.y
     Object.assign(n, patch)
+    // a minimum or a maximum size holds whoever sets the size: a resize by hand, the size fields, a script
+    // (a group is as large as its children, and a text is fitted below)
+    if (n.type !== 'GROUP' && n.type !== 'TEXT' && hasLimits(n) && LIMIT_KEYS.some((k) => k in patch)) {
+      n.width = clampSize(n, 'w', n.width)
+      n.height = clampSize(n, 'h', n.height)
+    }
     if (n.type === 'VECTOR' && n.shape) {
       if ('path' in patch && !('shape' in patch)) {
         // the points were edited by hand: from now on it is a plain path, with the rounding already in it
@@ -1276,7 +1492,7 @@ export class Editor {
         n.y = oldY
       }
     }
-    if (n.type === 'TEXT' && ('characters' in patch || 'textStyle' in patch || 'width' in patch || 'textAutoResize' in patch)) {
+    if (n.type === 'TEXT' && ('characters' in patch || 'textStyle' in patch || 'width' in patch || 'textAutoResize' in patch || 'textPath' in patch || (hasLimits(n) && LIMIT_KEYS.some((k) => k in patch)) || LIMIT_KEYS.slice(2).some((k) => k in patch))) {
       const s = fitText(n)
       n.width = s.width
       n.height = s.height
@@ -1363,6 +1579,19 @@ export class Editor {
       }
     }
     const patch: Partial<GNode> = { x: r.x - pw.x, y: r.y - pw.y, width: w, height: h }
+    if (n.type !== 'GROUP' && hasLimits(n)) {
+      // stopped by a minimum or a maximum: the edge that was not dragged stays where it is
+      const cw = clampSize(n, 'w', w)
+      const ch = clampSize(n, 'h', h)
+      if (cw !== w) {
+        if (Math.abs(r.x - old.x) > 0.01 && Math.abs(r.x + w - (old.x + old.w)) < 0.01) patch.x = old.x + old.w - cw - pw.x
+        patch.width = cw
+      }
+      if (ch !== h) {
+        if (Math.abs(r.y - old.y) > 0.01 && Math.abs(r.y + h - (old.y + old.h)) < 0.01) patch.y = old.y + old.h - ch - pw.y
+        patch.height = ch
+      }
+    }
     if (n.type === 'TEXT' && (n.textAutoResize ?? 'WIDTH_AND_HEIGHT') === 'WIDTH_AND_HEIGHT' && Math.abs(w - old.w) > 0.5) patch.textAutoResize = 'HEIGHT'
     this.updateNode(id, patch)
   }
@@ -1558,6 +1787,7 @@ export class Editor {
   duplicate(ids = this.selection, offset = 0): string[] {
     const out: string[] = []
     this.act(() => {
+      const copies = new Map<string, string>()
       for (const id of this.roots(ids)) {
         const n = this.nodes.get(id)!
         // inside a component set a copy is a new variant
@@ -1567,9 +1797,21 @@ export class Editor {
           continue
         }
         // a copy of a main component is an instance of it, as in Figma
-        const copy = n.isComponent ? this.createInstance(id, n.parentId, n.x, n.y).id : this.cloneSubtree(id, n.parentId, n.pageId)
+        const copy = n.isComponent ? this.createInstance(id, n.parentId, n.x, n.y).id : this.cloneSubtree(id, n.parentId, n.pageId, undefined, copies)
         if (offset) this.moveBy(copy, offset, offset)
         out.push(copy)
+      }
+      // frames copied together stay connected to each other: an interaction, a spec or a guideline that pointed at
+      // a copied frame points at its copy (as in Figma); links to anything else are kept
+      for (const id of copies.values()) {
+        const n = this.nodes.get(id)
+        if (!n || (!n.reactions && !n.spec && !n.guide)) continue
+        const c = remapRefs(clone(n), (ref) => copies.get(ref))
+        const patch: Partial<GNode> = {}
+        if (JSON.stringify(c.reactions) !== JSON.stringify(n.reactions)) patch.reactions = c.reactions
+        if (JSON.stringify(c.spec) !== JSON.stringify(n.spec)) patch.spec = c.spec
+        if (JSON.stringify(c.guide) !== JSON.stringify(n.guide)) patch.guide = c.guide
+        if (Object.keys(patch).length) this.updateNode(id, patch)
       }
       this.selection = out
     })
@@ -1577,13 +1819,15 @@ export class Editor {
     return out
   }
 
-  cloneSubtree(id: string, parentId: string | null, pageId: string, order?: string): string {
+  /** `copies` collects original id -> id of the copy */
+  cloneSubtree(id: string, parentId: string | null, pageId: string, order?: string, copies?: Map<string, string>): string {
     const src = this.nodes.get(id)!
     const n = this.addNode({ ...clone(src), id: uid(), parentId, pageId, order: order ?? this.orderKeyAtTop(parentId, pageId) })
+    copies?.set(id, n.id)
     let prev: string | null = null
     for (const c of this.children(id, src.pageId)) {
       prev = keyBetween(prev, null)
-      this.cloneSubtree(c, n.id, pageId, prev)
+      this.cloneSubtree(c, n.id, pageId, prev, copies)
     }
     return n.id
   }
@@ -1600,8 +1844,8 @@ export class Editor {
   }
 
   /** Paste serialized nodes; returns new root ids. */
-  pasteNodes(nodes: GNode[], parentId: string | null, at?: { x: number; y: number }): string[] {
-    const idMap = new Map<string, string>()
+  pasteNodes(nodes: GNode[], parentId: string | null, at?: { x: number; y: number }, idsOut?: Map<string, string>): string[] {
+    const idMap = idsOut ?? new Map<string, string>()
     for (const n of nodes) idMap.set(n.id, uid())
     const roots = nodes.filter((n) => !n.parentId || !idMap.has(n.parentId))
     const rb = unionRects(roots.map((n) => ({ x: n.x, y: n.y, w: n.width, h: n.height })))!
@@ -1630,13 +1874,16 @@ export class Editor {
           parentId: isRoot ? parentId : idMap.get(n.parentId!)!,
           order: isRoot ? this.orderKeyAtTop(parentId) : n.order
         }
+        // references between the pasted layers follow to the copies (an instance and its main component pasted from
+        // another document, frames with interactions between them). A main component that already lives here is
+        // pasted as an instance, so what pointed at it keeps pointing at the original
+        remapRefs(copy, (id) => (asInstance.has(id) || (byId.has(id) && inInstance(byId.get(id)!)) ? undefined : idMap.get(id)))
         if (asInstance.has(n.id)) {
-          copy.isComponent = undefined
+          instanceLayer(copy)
           copy.componentId = n.id
         } else if (inInstance(n)) {
+          instanceLayer(copy)
           copy.sourceId = n.id
-          copy.isComponent = undefined
-          copy.componentId = undefined
         }
         if (isRoot) {
           copy.x = n.x + dx - pw.x
@@ -1652,6 +1899,55 @@ export class Editor {
     })
     this.emit('selection')
     return out
+  }
+
+  /**
+   * Inside an open edit: give the instances added so far their layers now. A commit does this by itself at the end;
+   * a paste that goes on to change those layers (overrides that came with the instances) cannot wait for it.
+   */
+  syncNow(): void {
+    if (!this.tx) return
+    const tx = this.tx
+    const depth = this.txDepth
+    this.runComponentSync(tx)
+    this.tx = tx
+    this.txDepth = depth
+  }
+
+  /**
+   * Add layers that are ready as they are (their ids, parents and pages are final) to a page, creating the page when
+   * it does not exist. Used for the main components that come along with instances pasted from Figma.
+   */
+  insertOnPage(pageName: string, nodes: GNode[]): string {
+    return this.act(() => {
+      let page = [...this.pages.values()].find((p) => p.name === pageName)
+      if (!page) {
+        const pages = this.sortedPages()
+        page = { id: uid(), name: pageName, order: keyBetween(pages.length ? pages[pages.length - 1].order : null, null), background: { ...DEFAULT_PAGE_BG } }
+        this.touchPage(page.id)
+        this.pages.set(page.id, page)
+        this.emit('pages')
+      }
+      // new roots go to the right of what is already on that page
+      const tops = [...this.nodes.values()].filter((n) => n.pageId === page!.id && !n.parentId)
+      let x = tops.length ? Math.max(...tops.map((n) => n.x + n.width)) + 80 : 0
+      let order = tops.length ? tops.map((n) => n.order).sort().pop()! : null
+      for (const n of nodes) {
+        const copy = { ...n, pageId: page.id }
+        if (!copy.parentId) {
+          order = keyBetween(order, null)
+          copy.order = order
+          copy.x = x
+          copy.y = 0
+          x += copy.width + 80
+        }
+        this.touch(copy.id)
+        this.nodes.set(copy.id, copy)
+        this.linkChild(copy)
+      }
+      this.invalidateAllGeometry()
+      return page.id
+    })
   }
 
   /** Topmost frame at world point (for dropping / creating inside frames). */

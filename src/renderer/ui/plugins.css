@@ -373,3 +373,18 @@
 .stor-bar.guides i {
   background: #b99bff;
 }
+
+.catalog-search {
+  height: 30px;
+  min-width: 160px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+}
+.catalog-search:focus {
+  border-color: var(--accent);
+}

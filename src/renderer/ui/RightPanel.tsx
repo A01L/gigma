@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { BlendMode, Constraint, Effect, EffectType, GNode, GradientPaint, GradientType, Paint, RGBA, SpecData } from '@shared/types'
+import type { BlendMode, ComponentProp, Constraint, Effect, EffectType, GNode, GradientPaint, GradientType, Paint, RGBA, SpecData } from '@shared/types'
 import { BLEND_MODES, defaultEffect, hexToRgba, rgbaToCss, rgbaToHex } from '@shared/types'
-import { isAutoLayout } from '../editor/autolayout'
+import { hasLimits, isAutoLayout } from '../editor/autolayout'
 import { BOOLEAN_NAMES, layerActions } from './layerActions'
 import { isBooleanGroup } from '../editor/boolean'
 import { editor as ed, parseVariant, variantName } from '../editor/editor'
@@ -13,6 +13,7 @@ import { replaceImageFill } from '../editor/figma-images'
 import { isImageMissing } from '../editor/render'
 import { round2 } from '../editor/util'
 import { DEFAULT_TEXT_STYLE } from '../editor/text'
+import { layoutTextPath } from '../editor/text-path'
 import { backend } from '../backend'
 import { t, useT } from './i18n'
 import { Select } from './Select'
@@ -23,6 +24,7 @@ import { TypeSettings } from './TypeSettings'
 import { StrokeSettings, capOptions, setCaps } from './StrokeSettings'
 import { capsOf, isOpenPath } from '../editor/stroke'
 import { GuideInspector } from './GuideInspector'
+import { PrototypePanel } from './PrototypePanel'
 
 type Mixed = number | 'mixed'
 
@@ -350,6 +352,12 @@ function ColorField({
   )
 }
 
+const PlayIcon = (
+  <svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor">
+    <path d="M4 2.5v9l7.5-4.5z" />
+  </svg>
+)
+
 function Section({ title, action, children }: { title: string; action?: React.ReactNode; children?: React.ReactNode }) {
   return (
     <div className="section">
@@ -363,11 +371,49 @@ function Section({ title, action, children }: { title: string; action?: React.Re
 }
 
 export function RightPanel() {
-  useEditor('doc', 'selection', 'pages')
+  useEditor('doc', 'selection', 'pages', 'ui')
   useT()
   const nodes = ed.selection.map((id) => ed.nodes.get(id)).filter(Boolean) as GNode[]
+  const tab = (id: typeof ed.panelTab, label: string) => (
+    <button
+      className={ed.panelTab === id ? 'on' : ''}
+      onClick={() => {
+        ed.panelTab = id
+        ed.emit('ui')
+      }}
+    >
+      {t(label)}
+    </button>
+  )
+  if (ed.panelTab === 'prototype')
+    return (
+      <div className="panel right">
+        <div className="p-head">
+          <div className="panel-tabs" style={{ flex: 1 }}>
+            {tab('design', 'Design')}
+            {tab('prototype', 'Prototype')}
+          </div>
+          <button className="icon-btn" title={t('Present') + ' (Ctrl+Alt+Enter)'} onClick={() => runAction('present')}>
+            {PlayIcon}
+          </button>
+          <button className="icon-btn" title="Hide panel (Ctrl+Alt+\)" onClick={() => runAction('toggle-right')}>
+            {Icons.sidebarR}
+          </button>
+        </div>
+        <PrototypePanel nodes={nodes} />
+      </div>
+    )
   return (
     <div className="panel right">
+      <div className="p-head p-tabs">
+        <div className="panel-tabs" style={{ flex: 1 }}>
+          {tab('design', 'Design')}
+          {tab('prototype', 'Prototype')}
+        </div>
+        <button className="icon-btn" title={t('Present') + ' (Ctrl+Alt+Enter)'} onClick={() => runAction('present')}>
+          {PlayIcon}
+        </button>
+      </div>
       <div className="p-head">
         <div className="title">{nodes.length === 0 ? t('Design') : nodes.length === 1 ? t(nodes[0].isComponentSet ? 'Component set' : nodes[0].isComponent ? 'Component' : nodes[0].componentId ? 'Instance' : isBooleanGroup(nodes[0]) ? BOOLEAN_NAMES[nodes[0].booleanOperation!] : nodes[0].type.charAt(0) + nodes[0].type.slice(1).toLowerCase()) : `${nodes.length} ${t('layers')}`}</div>
         <button className="icon-btn" title="Hide panel (Ctrl+Alt+\)" onClick={() => runAction('toggle-right')}>
@@ -716,7 +762,8 @@ function setSizing(n: GNode, axis: 'w' | 'h', v: Sizing): void {
 function ResizingRow({ nodes }: { nodes: GNode[] }) {
   const canHug = nodes.every((n) => isAutoLayout(n))
   const canFill = nodes.every((n) => isAutoLayout(parentOf(n)) && n.layoutPositioning !== 'ABSOLUTE')
-  if (!canHug && !canFill) return null
+  // a layer that left its auto layout frame may still carry limits: they stay reachable, so they can be removed
+  if (!canHug && !canFill) return nodes.some(hasLimits) ? <LimitsRow nodes={nodes} /> : null
   const options = [
     { value: 'FIXED', label: t('Fixed') },
     ...(canHug ? [{ value: 'HUG', label: t('Hug') }] : []),
@@ -733,7 +780,74 @@ function ResizingRow({ nodes }: { nodes: GNode[] }) {
           </div>
         ))}
       </div>
+      <LimitsRow nodes={nodes} />
     </>
+  )
+}
+
+/** Figma's min / max width and height: limits for an auto layout frame and for the children of one */
+function LimitsRow({ nodes }: { nodes: GNode[] }) {
+  const [open, setOpen] = useState(false)
+  const any = nodes.some(hasLimits)
+  if (!open && !any)
+    return (
+      <div className="row">
+        <button className="btn" style={{ flex: 1 }} title={t('The layer never gets smaller or larger than this, however it is sized')} onClick={() => setOpen(true)}>
+          + {t('Min / max size')}
+        </button>
+      </div>
+    )
+  const keys = [
+    ['minWidth', 'Min W', 'Minimum width'],
+    ['maxWidth', 'Max W', 'Maximum width'],
+    ['minHeight', 'Min H', 'Minimum height'],
+    ['maxHeight', 'Max H', 'Maximum height']
+  ] as const
+  const set = (key: (typeof keys)[number][0], raw: string) => {
+    const v = raw.trim() === '' ? undefined : parseFloat(raw.replace(',', '.'))
+    if (v !== undefined && !(v >= 0)) return
+    ed.act(() => nodes.forEach((n) => ed.updateNode(n.id, { [key]: v })))
+  }
+  return (
+    <div className="grid2">
+      {keys.map(([key, label, title]) => {
+        const v = same(nodes.map((n) => n[key] ?? null))
+        return (
+          <div className="field" key={key} title={t(title)}>
+            <span className="lbl" style={{ width: 'auto', paddingRight: 6, whiteSpace: 'nowrap' }}>
+              {t(label)}
+            </span>
+            <CommitInput value={v === 'mixed' ? '' : v === null ? '' : String(round2(v))} placeholder={v === 'mixed' ? t('Mixed') : '—'} onCommit={(raw) => set(key, raw)} />
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+/** A text on a path: where it starts on the path, which side of the line it stands on, and the way back to a plain text. */
+function TextPathSection({ nodes }: { nodes: GNode[] }) {
+  const start = same(nodes.map((n) => Math.round((n.textPath!.start ?? 0) * 100)))
+  const flipped = nodes.every((n) => n.textPath!.flip)
+  const clipped = nodes.some((n) => layoutTextPath(n).clipped)
+  return (
+    <Section title={t('Text on path')}>
+      <div className="row">
+        <div style={{ flex: 1, minWidth: 0 }} title={t('Where the text starts, in percent of the length of the path')}>
+          <NumberField label={t('Start')} value={start} min={0} suffix="%" apply={(v) => nodes.forEach((n) => ed.updateNode(n.id, { textPath: { ...n.textPath!, start: Math.min(100, v) / 100 || undefined } }))} />
+        </div>
+      </div>
+      <label className="checkbox" title={t('The text stands on the other side of the line and runs the other way')}>
+        <input type="checkbox" checked={flipped} onChange={(e) => ed.act(() => nodes.forEach((n) => ed.updateNode(n.id, { textPath: { ...n.textPath!, flip: e.target.checked || undefined } })))} />
+        {t('Flip to the other side')}
+      </label>
+      {clipped && <div className="row muted">{t('The text is longer than the path: the letters that do not fit are not shown.')}</div>}
+      <div className="row">
+        <button className="btn" style={{ flex: 1 }} title={t('The path comes back as a vector layer and the text is a plain line again')} onClick={layerActions.releaseTextPath}>
+          {t('Release text from path')}
+        </button>
+      </div>
+    </Section>
   )
 }
 
@@ -772,8 +886,11 @@ function ComponentSection({ node }: { node: GNode }) {
   const current = main ? parseVariant(main.name) : {}
 
   if (inst) {
-    const texts = ed.descendants(inst.id).map((id) => ed.nodes.get(id)!).filter((n) => n.type === 'TEXT').slice(0, 12)
-    const hasOverrides = [inst.id, ...ed.descendants(inst.id)].some((id) => ed.nodes.get(id)!.overrides?.length)
+    const defs = main ? ed.componentPropsOf(main.id) : []
+    // texts driven by a text property are edited through that property
+    const bound = (n: GNode) => !!n.sourceId && defs.some((d) => d.type === 'TEXT' && ed.nodes.get(n.sourceId!)?.propRefs?.characters === d.id)
+    const texts = ed.descendants(inst.id).map((id) => ed.nodes.get(id)!).filter((n) => n.type === 'TEXT' && !bound(n)).slice(0, 12)
+    const hasOverrides = !!inst.propValues || [inst.id, ...ed.descendants(inst.id)].some((id) => ed.nodes.get(id)!.overrides?.length)
     const pick = (key: string, value: string) => {
       const want = { ...current, [key]: value }
       // the variant that matches every property, or the closest one with the chosen value
@@ -795,6 +912,7 @@ function ComponentSection({ node }: { node: GNode }) {
               </div>
             </div>
           ))}
+        {main && defs.map((d) => <InstancePropRow key={d.id} inst={inst} main={main} def={d} />)}
         {texts.map((n) => (
           <div className="row" key={n.id} title={t('Text of the layer') + ' “' + n.name + '”'}>
             <div className="field" style={{ flex: 1 }}>
@@ -887,6 +1005,123 @@ function ComponentSection({ node }: { node: GNode }) {
           + {t('Add variant')}
         </button>
       </div>
+      <ComponentPropsList owner={set ?? main!} />
+    </Section>
+  )
+}
+
+const PROP_TYPES: { type: ComponentProp['type']; label: string; hint: string }[] = [
+  { type: 'BOOLEAN', label: 'Boolean', hint: 'Shows or hides layers' },
+  { type: 'TEXT', label: 'Text', hint: 'Sets the text of text layers' },
+  { type: 'INSTANCE_SWAP', label: 'Instance swap', hint: 'Picks the component a nested instance shows' }
+]
+const propGlyph = (type: ComponentProp['type']) => (type === 'BOOLEAN' ? '◐' : type === 'TEXT' ? 'T' : '◇')
+/** name of a main component as a user knows it: "Set / Variant" for a variant */
+const componentLabel = (n: GNode) => {
+  const set = ed.componentSetOf(n.id)
+  return set ? `${set.name} / ${n.name}` : n.name
+}
+
+/** The properties of a main component (of its set when it has variants): rename, delete, add. */
+function ComponentPropsList({ owner }: { owner: GNode }) {
+  const defs = owner.componentProps ?? []
+  const mains = owner.isComponentSet ? ed.variantsOf(owner.id).map((v) => v.id) : [owner.id]
+  const anyMain = mains[0]
+  if (!anyMain) return null
+  return (
+    <>
+      <SubLabel>{t('Component properties')}</SubLabel>
+      {defs.map((d) => {
+        const used = mains.reduce((s, m) => s + ed.propLayers(m, d.id).length, 0)
+        return (
+          <div className="row" key={d.id} title={t(PROP_TYPES.find((x) => x.type === d.type)!.label) + (used ? '' : ' · ' + t('no layer uses it yet: select a layer of the component to apply it'))}>
+            <div className="field" style={{ flex: 1, opacity: used ? 1 : 0.7 }}>
+              <span className="lbl">{propGlyph(d.type)}</span>
+              <CommitInput value={d.name} onCommit={(v) => ed.renameComponentProp(anyMain, d.id, v)} />
+            </div>
+            <MinusBtn onClick={() => ed.deleteComponentProp(anyMain, d.id)} />
+          </div>
+        )
+      })}
+      <div className="row">
+        <div className="field" style={{ flex: 1 }}>
+          <Select<string> value={null} placeholder={'+ ' + t('Add property')} onChange={(v) => ed.addComponentProp(anyMain, v as ComponentProp['type'])} options={PROP_TYPES.map((x) => ({ value: x.type, label: t(x.label) }))} />
+        </div>
+      </div>
+    </>
+  )
+}
+
+/** One property of an instance: a switch, a text or the component to show. */
+function InstancePropRow({ inst, main, def }: { inst: GNode; main: GNode; def: ComponentProp }) {
+  const own = inst.propValues?.[def.id]
+  const value = own ?? ed.propDefault(main.id, def)
+  const label = (
+    <span className="lbl" style={{ width: 'auto', maxWidth: 96, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', paddingRight: 6, fontWeight: own !== undefined ? 600 : undefined }} title={def.name}>
+      {def.name}
+    </span>
+  )
+  if (def.type === 'BOOLEAN')
+    return (
+      <label className="checkbox" title={def.name}>
+        <input type="checkbox" checked={value !== false} onChange={(e) => ed.setInstanceProp(inst.id, def.id, e.target.checked)} />
+        {def.name}
+      </label>
+    )
+  if (def.type === 'TEXT')
+    return (
+      <div className="row">
+        <div className="field" style={{ flex: 1 }}>
+          {label}
+          <CommitInput value={typeof value === 'string' ? value : ''} onCommit={(v) => ed.setInstanceProp(inst.id, def.id, v)} />
+        </div>
+      </div>
+    )
+  // a component cannot show itself, nor the component this instance sits in
+  const host = ed.mainComponentOf(inst.id)
+  const options = ed
+    .mainComponents()
+    .filter((c) => c.id !== main.id && c.id !== host?.id)
+    .map((c) => ({ value: c.id, label: componentLabel(c) }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+  return (
+    <div className="row">
+      <div className="field" style={{ flex: 1 }}>
+        {label}
+        <Select<string> searchable value={typeof value === 'string' && ed.nodes.get(value)?.isComponent ? value : null} placeholder="—" onChange={(v) => ed.setInstanceProp(inst.id, def.id, v)} options={options} />
+      </div>
+    </div>
+  )
+}
+
+/** A layer inside a main component: which property drives its visibility, its text or its nested instance (Figma's "apply property"). */
+function PropBindSection({ node }: { node: GNode }) {
+  const main = ed.mainComponentOf(node.parentId)
+  if (!main || node.sourceId) return null
+  const defs = ed.componentPropsOf(main.id)
+  const rows: { key: 'visible' | 'characters' | 'swap'; type: ComponentProp['type']; label: string }[] = [{ key: 'visible', type: 'BOOLEAN', label: 'Visible' }]
+  if (node.type === 'TEXT') rows.push({ key: 'characters', type: 'TEXT', label: 'Text' })
+  if (node.componentId) rows.push({ key: 'swap', type: 'INSTANCE_SWAP', label: 'Instance' })
+  const pick = (key: 'visible' | 'characters' | 'swap', type: ComponentProp['type'], v: string) => {
+    if (v === '+') ed.addComponentProp(main.id, type, key === 'visible' ? 'Show ' + node.name : key === 'characters' ? node.name : 'Swap ' + node.name, [node.id])
+    else ed.bindProp(node.id, key, v === '-' ? undefined : v)
+  }
+  return (
+    <Section title={t('Component property')}>
+      {rows.map((r) => (
+        <div className="row" key={r.key} title={t(PROP_TYPES.find((x) => x.type === r.type)!.hint)}>
+          <div className="field" style={{ flex: 1 }}>
+            <span className="lbl" style={{ width: 'auto', paddingRight: 6, whiteSpace: 'nowrap' }}>
+              {t(r.label)}
+            </span>
+            <Select<string>
+              value={node.propRefs?.[r.key] && defs.some((d) => d.id === node.propRefs![r.key]) ? node.propRefs[r.key]! : '-'}
+              onChange={(v) => pick(r.key, r.type, v)}
+              options={[{ value: '-', label: t('None') }, ...defs.filter((d) => d.type === r.type).map((d) => ({ value: d.id, label: d.name })), { value: '+', label: '+ ' + t('New property') }]}
+            />
+          </div>
+        </div>
+      ))}
     </Section>
   )
 }
@@ -1135,6 +1370,7 @@ function NodeInspector({ nodes }: { nodes: GNode[] }) {
         </div>
       )}
       {nodes.length === 1 && (nodes[0].componentId || nodes[0].isComponent || nodes[0].isComponentSet) && <ComponentSection node={nodes[0]} />}
+      {nodes.length === 1 && <PropBindSection node={nodes[0]} />}
       <Section title={t('Position')}>
         <SubLabel>{t('Alignment')}</SubLabel>
         <div className="row split">
@@ -1332,6 +1568,7 @@ function NodeInspector({ nodes }: { nodes: GNode[] }) {
       </Section>
 
       {allText && <TextSection nodes={nodes} />}
+      {allText && nodes.every((n) => n.textPath) && <TextPathSection nodes={nodes} />}
 
       <Section
         title={t('Fill')}

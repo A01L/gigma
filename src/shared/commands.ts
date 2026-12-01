@@ -21,6 +21,7 @@ export type CommandName =
   | 'create_rectangle'
   | 'create_ellipse'
   | 'create_text'
+  | 'text_on_path'
   | 'create_svg'
   | 'create_image'
   | 'update_node'
@@ -48,6 +49,8 @@ export type CommandName =
   | 'place_guideline_image'
   | 'add_variant'
   | 'set_variant'
+  | 'add_component_property'
+  | 'set_instance_properties'
   | 'list_styles'
   | 'create_style'
   | 'update_style'
@@ -67,6 +70,8 @@ export type CommandName =
   | 'export_svg'
   | 'export_pdf'
   | 'zoom_to'
+  | 'get_prototype'
+  | 'present'
 
 export interface CommandRequest {
   id: string
