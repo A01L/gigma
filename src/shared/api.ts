@@ -219,13 +219,6 @@ export interface GigmaApi {
     importPath(path: string): Promise<GuideData>
     onChanged(handler: () => void): void
   }
-  /** background removal: the model runs in the app, on this computer */
-  matting: {
-    /** false when this build has no model file */
-    available(): Promise<boolean>
-    /** rgba = 1024 × 1024 pixels; mask = one byte per pixel (255 = kept); device = what it ran on */
-    run(rgba: Uint8Array): Promise<{ mask: Uint8Array; device: string; ms: number }>
-  }
   updates: {
     state(): Promise<UpdateState>
     /** look for a new release now */

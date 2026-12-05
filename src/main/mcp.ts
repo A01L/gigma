@@ -75,7 +75,7 @@ const LOCAL_TOOLS = new Set<string>([...READ_TOOLS, 'create_svg'])
 const BALANCED_HIDDEN = new Set<string>([
   'create_guideline', 'update_guideline', 'place_guideline', 'place_guideline_image', 'link_guideline',
   'create_spec', 'link_spec', 'add_variant', 'set_variant', 'get_prototype', 'present', 'text_on_path', 'add_component_property', 'set_instance_properties', 'create_style', 'update_style', 'delete_style',
-  'detach_instance', 'remove_background', 'export_pdf', 'flatten_nodes', 'outline_stroke', 'update_page',
+  'detach_instance', 'export_pdf', 'flatten_nodes', 'outline_stroke', 'update_page',
   'delete_page', 'create_annotation'
 ])
 /** update_node on the lighter levels: the exotic stroke / brush / style fields are dropped from its schema */
@@ -591,11 +591,6 @@ function buildServer(run: RunCommand, client = 'AI', level: McpLevel = 'ultra'):
   tool('delete_style', 'Delete a style. Layers that used it keep their look.', { id: z.string() })
   tool('detach_instance', 'Turn instances into plain frames (no longer linked to the main component).', { ids: z.array(z.string()).min(1) })
   tool('outline_stroke', 'Convert the strokes of layers into filled vector shapes, and text layers into vector outlines of their glyphs (Figma "Outline stroke").', { ids: z.array(z.string()).min(1) })
-  tool(
-    'remove_background',
-    'Remove the background of the picture of one or several layers (layers with an image fill). Runs offline in the app (BiRefNet); the picture itself is kept, only a mask is added, so restore: true brings the background back. The first call loads the model and takes longer.',
-    { ids: z.array(z.string()).min(1), restore: z.boolean().optional().describe('true = bring the background back') }
-  )
   tool('flatten_nodes', 'Replace layers (shapes, groups, boolean groups) with a single vector path: their merged outline.', { ids: z.array(z.string()).min(1) })
   tool('duplicate_nodes', 'Duplicate nodes (with children). Returns the new ids.', {
     ids: z.array(z.string()).min(1),

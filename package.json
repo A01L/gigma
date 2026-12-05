@@ -20,18 +20,16 @@
     "icons": "electron scripts/make-icons.cjs",
     "installer-art": "electron scripts/make-installer-art.cjs",
     "smoke": "node scripts/mcp-smoke.mjs",
-    "dist:win": "node scripts/fetch-models.mjs && electron-vite build && electron-builder --win --publish never && node scripts/make-latest.mjs",
-    "dist:mac": "node scripts/fetch-models.mjs && electron-vite build && electron-builder --mac --publish never",
+    "dist:win": "electron-vite build && electron-builder --win --publish never && node scripts/make-latest.mjs",
+    "dist:mac": "electron-vite build && electron-builder --mac --publish never",
     "site:css": "tailwindcss -i site/src/input.css -o site/assets/site.css --minify",
-    "site:dev": "tailwindcss -i site/src/input.css -o site/assets/site.css --watch",
-    "models": "node scripts/fetch-models.mjs"
+    "site:dev": "tailwindcss -i site/src/input.css -o site/assets/site.css --watch"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
     "electron-updater": "^6.8.11",
     "fzstd": "^0.1.1",
     "kiwi-schema": "^0.5.0",
-    "onnxruntime-node": "^1.31.1",
     "opentype.js": "^2.0.0",
     "paper": "^0.12.18",
     "pdfjs-dist": "^6.5.438",
@@ -91,15 +89,7 @@
           ]
         }
       ],
-      "icon": "build/icon.ico",
-      "files": [
-        "out/**/*",
-        "bin/**/*",
-        "build/icon.png",
-        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/arm64/**"
-      ]
+      "icon": "build/icon.ico"
     },
     "nsis": {
       "oneClick": false,
@@ -133,14 +123,7 @@
         "dmg"
       ],
       "category": "public.app-category.graphics-design",
-      "icon": "build/icon.icns",
-      "files": [
-        "out/**/*",
-        "bin/**/*",
-        "build/icon.png",
-        "!node_modules/onnxruntime-node/bin/napi-v*/linux/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**"
-      ]
+      "icon": "build/icon.icns"
     },
     "directories": {
       "buildResources": "build"
@@ -149,13 +132,6 @@
       "icon": "build/icons",
       "target": [
         "AppImage"
-      ],
-      "files": [
-        "out/**/*",
-        "bin/**/*",
-        "build/icon.png",
-        "!node_modules/onnxruntime-node/bin/napi-v*/darwin/**",
-        "!node_modules/onnxruntime-node/bin/napi-v*/win32/**"
       ]
     },
     "publish": [
@@ -165,18 +141,6 @@
         "repo": "gigma",
         "releaseType": "release"
       }
-    ],
-    "extraResources": [
-      {
-        "from": "models",
-        "to": "models",
-        "filter": [
-          "birefnet.onnx"
-        ]
-      }
-    ],
-    "asarUnpack": [
-      "node_modules/onnxruntime-node/**"
     ]
   }
 }

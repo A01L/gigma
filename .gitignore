@@ -4,5 +4,5 @@ dist/
 *.log
 .DS_Store
 promo/
-# the background removal model (about 1 GB): fetched by scripts/fetch-models.mjs, packed into the installer
+# the old background removal model (about 1 GB) of versions up to 0.3.30: nothing uses it any more, safe to delete
 models/

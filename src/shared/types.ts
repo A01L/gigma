@@ -155,8 +155,9 @@ export type Paint =
        */
       transform?: [number, number, number, number, number, number]
       /**
-       * Background removal: hash of a mask picture in the project (a PNG whose alpha says what of the picture is kept).
-       * The picture itself is never changed; without the mask it is whole again.
+       * Set only in projects made by versions up to 0.3.30, which could remove the background of a picture: hash of a
+       * mask picture in the project (a PNG whose alpha says what is kept). Still drawn and exported, so such pictures
+       * look the same; nothing creates or edits it any more.
        */
       maskHash?: string
       visible?: boolean

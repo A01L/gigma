@@ -29,13 +29,8 @@ let onImageLoaded: () => void = () => {}
 export function setImageLoadedCallback(fn: () => void): void {
   onImageLoaded = fn
 }
-/** the key of a picture in the cache: its hash, plus the hash of its mask when its background was removed */
+/** the key of a picture in the cache: its hash, plus the hash of its mask for pictures cut out by older versions */
 export const imageKey = (p: { imageHash: string; maskHash?: string }): string => (p.maskHash ? p.imageHash + '+' + p.maskHash : p.imageHash)
-/**
- * Pictures that are being changed right now (the mask editor paints on one): drawn instead of the stored one,
- * so every touch of the brush shows at once.
- */
-export const liveImages = new Map<string, HTMLCanvasElement | OffscreenCanvas>()
 const fetchBitmap = (hash: string): Promise<ImageBitmap> =>
   fetch(backend.blob.url(hash))
     .then((r) => {
@@ -167,7 +162,7 @@ function drawMissingImage(ctx: CanvasRenderingContext2D, r: Rect): void {
 }
 /** the size of a picture that is already loaded (null while it is not) */
 export function imageDims(key: string): { w: number; h: number } | null {
-  const b = liveImages.get(key) ?? images.get(key)?.bmp
+  const b = images.get(key)?.bmp
   return b ? { w: b.width, h: b.height } : null
 }
 export function imageSize(hash: string): Promise<{ w: number; h: number } | null> {
@@ -218,8 +213,7 @@ function drawImagePaint(ctx: CanvasRenderingContext2D, p: Extract<Paint, { type:
   const key = imageKey(p)
   const e = images.get(key)
   if (!e) loadImage(key)
-  // the picture as it is being painted on right now, or the stored one
-  const bmp = liveImages.get(key) ?? e?.bmp
+  const bmp = e?.bmp
   if (!bmp) {
     if (e?.missing) drawMissingImage(ctx, r)
     return

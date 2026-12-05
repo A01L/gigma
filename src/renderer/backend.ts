@@ -47,7 +47,6 @@ function memoryBackend(): GigmaApi {
       onChanged: (f) => void guideSubs.push(f)
     },
     platform: 'web',
-    matting: { available: async () => false, run: async () => Promise.reject(new Error('Background removal needs the desktop app')) },
     updates: { state: async () => ({ status: 'idle' }), check: async () => ({ status: 'none' }), install: async () => {}, onState: () => {} },
     tabId: null,
     pdf: { render: async () => Promise.reject(new Error('PDF export needs the desktop app')) },

@@ -38,10 +38,6 @@ const api: GigmaApi = {
       ipcRenderer.on('guides:changed', () => handler())
     }
   },
-  matting: {
-    available: () => ipcRenderer.invoke('matting:available'),
-    run: (rgba) => ipcRenderer.invoke('matting:run', rgba)
-  },
   updates: {
     state: () => ipcRenderer.invoke('update:state'),
     check: () => ipcRenderer.invoke('update:check'),

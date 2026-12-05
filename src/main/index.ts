@@ -25,7 +25,6 @@ import { handlePluginRequest, installPackage, isPluginFile, pluginSizes, registe
 import { renderPdf, type PdfPage } from './pdf'
 import { closeSplash, revealAfterSplash, showSplash } from './splash'
 import { checkForUpdates, initUpdater, installUpdate, updateState } from './updater'
-import { mattingModelPath, removeBackground } from './matting'
 import { deletedGuides, exportGuide, guideFrames, guideSizes, importGuide, importGuideFile, isGuideFile, listGuides, removeGuide, saveGuide } from './guides'
 import type { GuideData, GuideFrames } from '../shared/types'
 import type { CommandName, CommandResponse } from '../shared/commands'
@@ -475,8 +474,6 @@ ipcMain.handle('tabs:new', async () => void (await openTab(createProject('Untitl
 ipcMain.handle('tabs:activate', (_e, id: string | null) => activate(id))
 ipcMain.handle('tabs:close', (_e, id: string) => closeTab(id))
 ipcMain.handle('tabs:home', () => activate(null))
-ipcMain.handle('matting:available', () => !!mattingModelPath())
-ipcMain.handle('matting:run', (_e, rgba: Uint8Array) => removeBackground(rgba))
 ipcMain.handle('update:state', () => updateState())
 ipcMain.handle('update:check', () => checkForUpdates('user'))
 ipcMain.handle('update:install', () => installUpdate())
